@@ -1710,10 +1710,9 @@ def check_ffmpeg_existence() -> bool:
         logger.error(e)
     except FileNotFoundError:
         pass
-    finally:
-        if check_ffmpeg():
-            time.sleep(1)
-            return True
+    if check_ffmpeg():
+        time.sleep(1)
+        return True
     return False
 
 
