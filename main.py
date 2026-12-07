@@ -32,6 +32,7 @@ from src.proxy import ProxyDetector
 from src.utils import logger
 from src import utils
 from src.recording_status import RecordingStatus
+from src.process_utils import stop_recording_process
 from msg_push import (
     dingtalk, xizhi, tg_bot, send_email, bark, ntfy, pushplus
 )
@@ -444,14 +445,7 @@ def check_subprocess(record_name: str, record_url: str, ffmpeg_command: list, sa
             if record_url in url_comments or exit_recording:
                 color_obj.print_colored(f"[{record_name}]录制时已被注释,本条线程将会退出", color_obj.YELLOW)
                 clear_record_info(record_name, record_url)
-                # process.terminate()
-                if os.name == 'nt':
-                    if process.stdin:
-                        process.stdin.write(b'q')
-                        process.stdin.close()
-                else:
-                    process.send_signal(signal.SIGINT)
-                process.wait()
+                stop_recording_process(process)
                 return True
             time.sleep(1)
 
