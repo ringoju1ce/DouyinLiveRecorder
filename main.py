@@ -33,6 +33,8 @@ from src.utils import logger
 from src import utils
 from src.recording_status import RecordingStatus
 from src.process_utils import stop_recording_process
+from src.supported_urls import PLATFORM_HOSTS, OVERSEAS_PLATFORM_HOSTS
+from src.telegram_receiver import TelegramReceiver
 from msg_push import (
     dingtalk, xizhi, tg_bot, send_email, bark, ntfy, pushplus
 )
@@ -1164,7 +1166,7 @@ def start_record(url_data: tuple, count_variable: int = -1) -> None:
                                 probesize = "10000000"
                                 bufsize = "8000k"
                                 max_muxing_queue_size = "1024"
-                                for pt_host in overseas_platform_host:
+                                for pt_host in OVERSEAS_PLATFORM_HOSTS:
                                     if pt_host in record_url:
                                         rw_timeout = "50000000"
                                         analyzeduration = "40000000"
@@ -1726,6 +1728,8 @@ os.makedirs(os.path.dirname(config_file), exist_ok=True)
 status.start()
 t3 = threading.Thread(target=backup_file_start, args=(), daemon=True)
 t3.start()
+with open(url_config_file, 'a', encoding=text_encoding):
+    pass
 utils.remove_duplicate_lines(url_config_file)
 
 
@@ -1753,6 +1757,7 @@ def read_config_value(config_parser: configparser.RawConfigParser, section: str,
 
 
 options = {"是": True, "否": False}
+telegram_receiver = TelegramReceiver(url_config_file, file_update_lock)
 config = configparser.RawConfigParser()
 language = read_config_value(config, '录制设置', 'language(zh_cn/en)', "zh_cn")
 skip_proxy_check = options.get(read_config_value(config, '录制设置', '是否跳过代理检测(是/否)', "否"), False)
@@ -1783,17 +1788,25 @@ except Exception as err:
 
 while True:
 
+    telegram_enabled = options.get(read_config_value(config, '推送配置', '开启tg接收直播链接(是/否)', '否'), False)
+    telegram_token = read_config_value(config, '推送配置', 'tgapi令牌', '').strip()
+    telegram_chat = read_config_value(config, '推送配置', 'tg聊天id(个人或者群组id)', '').strip()
+    telegram_receiver.configure(telegram_enabled, telegram_token, telegram_chat)
+
     try:
         if not os.path.isfile(config_file):
             with open(config_file, 'w', encoding=text_encoding) as file:
                 pass
 
         ini_URL_content = ''
+        if telegram_enabled and not os.path.exists(url_config_file):
+            with file_update_lock:
+                open(url_config_file, 'a', encoding=text_encoding).close()
         if os.path.isfile(url_config_file):
             with open(url_config_file, 'r', encoding=text_encoding) as file:
                 ini_URL_content = file.read().strip()
 
-        if not ini_URL_content.strip():
+        if not ini_URL_content.strip() and not telegram_enabled:
             input_url = input('请输入要录制的主播直播间网址（尽量使用PC网页端的直播间地址）:\n')
             with open(url_config_file, 'w', encoding=text_encoding) as file:
                 file.write(input_url)
@@ -1954,7 +1967,7 @@ while True:
                     delete_line(url_config_file, origin_line)
                 line_list.append(origin_line)
                 line = origin_line.strip()
-                if len(line) < 18:
+                if len(line) < 18 and not contains_url(line):
                     continue
 
                 line_spilt = line.split('主播: ')
@@ -1994,85 +2007,6 @@ while True:
                 url = 'https://' + url if '://' not in url else url
                 url_host = url.split('/')[2]
 
-                platform_host = [
-                    'live.douyin.com',
-                    'v.douyin.com',
-                    'www.douyin.com',
-                    'live.kuaishou.com',
-                    'www.huya.com',
-                    'www.douyu.com',
-                    'www.yy.com',
-                    'live.bilibili.com',
-                    'www.redelight.cn',
-                    'www.xiaohongshu.com',
-                    'xhslink.com',
-                    'www.bigo.tv',
-                    'slink.bigovideo.tv',
-                    'app.blued.cn',
-                    'cc.163.com',
-                    'qiandurebo.com',
-                    'fm.missevan.com',
-                    'look.163.com',
-                    'twitcasting.tv',
-                    'live.baidu.com',
-                    'weibo.com',
-                    'fanxing.kugou.com',
-                    'fanxing2.kugou.com',
-                    'mfanxing.kugou.com',
-                    'www.huajiao.com',
-                    'www.7u66.com',
-                    'wap.7u66.com',
-                    'live.acfun.cn',
-                    'm.acfun.cn',
-                    'live.tlclw.com',
-                    'wap.tlclw.com',
-                    'live.ybw1666.com',
-                    'wap.ybw1666.com',
-                    'www.inke.cn',
-                    'www.zhihu.com',
-                    'www.haixiutv.com',
-                    "h5webcdnp.vvxqiu.com",
-                    "17.live",
-                    'www.lang.live',
-                    "m.pp.weimipopo.com",
-                    "v.6.cn",
-                    "m.6.cn",
-                    'www.lehaitv.com',
-                    'h.catshow168.com',
-                    'e.tb.cn',
-                    'huodong.m.taobao.com',
-                    '3.cn',
-                    'eco.m.jd.com',
-                    'www.miguvideo.com',
-                    'm.miguvideo.com',
-                    'show.lailianjie.com',
-                    'www.imkktv.com',
-                    'www.picarto.tv'
-                ]
-                overseas_platform_host = [
-                    'www.tiktok.com',
-                    'play.sooplive.co.kr',
-                    'm.sooplive.co.kr',
-                    'www.sooplive.com',
-                    'm.sooplive.com',
-                    'www.pandalive.co.kr',
-                    'www.winktv.co.kr',
-                    'www.flextv.co.kr',
-                    'www.ttinglive.com',
-                    'www.popkontv.com',
-                    'www.twitch.tv',
-                    'www.liveme.com',
-                    'www.showroom-live.com',
-                    'chzzk.naver.com',
-                    'm.chzzk.naver.com',
-                    'live.shopee.',
-                    '.shp.ee',
-                    'www.youtube.com',
-                    'youtu.be',
-                    'www.faceit.com'
-                ]
-
-                platform_host.extend(overseas_platform_host)
                 clean_url_host_list = (
                     "live.douyin.com",
                     "live.bilibili.com",
@@ -2090,7 +2024,7 @@ while True:
                 if 'live.shopee.' in url_host or '.shp.ee' in url_host:
                     url_host = 'live.shopee.' if 'live.shopee.' in url_host else '.shp.ee'
 
-                if url_host in platform_host or any(ext in url for ext in (".flv", ".m3u8")):
+                if url_host in PLATFORM_HOSTS or any(ext in url for ext in (".flv", ".m3u8")):
                     if url_host in clean_url_host_list:
                         url = update_file(url_config_file, old_str=url, new_str=url.split('?')[0])
 

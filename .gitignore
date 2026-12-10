@@ -165,6 +165,7 @@ cython_debug/
 #.idea/
 
 backup_config/
+tests/
 
 # Runtime status
 config/recording-status.json
