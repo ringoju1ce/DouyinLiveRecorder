@@ -1768,7 +1768,7 @@ def read_config_value(config_parser: configparser.RawConfigParser, section: str,
 
 
 options = {"是": True, "否": False}
-telegram_receiver = TelegramReceiver(url_config_file, file_update_lock)
+telegram_receiver = TelegramReceiver(url_config_file, file_update_lock, status.snapshot)
 config = configparser.RawConfigParser()
 language = read_config_value(config, '录制设置', 'language(zh_cn/en)', "zh_cn")
 skip_proxy_check = options.get(read_config_value(config, '录制设置', '是否跳过代理检测(是/否)', "否"), False)

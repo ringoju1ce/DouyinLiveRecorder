@@ -45,6 +45,11 @@ class RecordingStatus:
             threading.Event().wait(self.interval)
             self.write()
 
+    def snapshot(self):
+        """Return a consistent snapshot, even when status-file output is disabled."""
+        with self.lock:
+            return [task.copy() for task in self.tasks.values()]
+
     def write(self):
         with self.lock:
             if not self.enabled:

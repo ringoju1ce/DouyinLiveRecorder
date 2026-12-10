@@ -7,6 +7,7 @@ import threading
 import time
 import urllib.parse
 import urllib.request
+from datetime import datetime
 
 from .supported_urls import PLATFORM_HOSTS
 
@@ -86,9 +87,10 @@ def append_urls(path, lock, urls):
 
 
 class TelegramReceiver:
-    def __init__(self, path, file_lock):
+    def __init__(self, path, file_lock, status_snapshot=None):
         self.path = path
         self.file_lock = file_lock
+        self.status_snapshot = status_snapshot
         self.lock = threading.Lock()
         self.settings = (False, '', '')
         self.started = False
@@ -126,6 +128,31 @@ class TelegramReceiver:
         sender = message.get('from') or {}
         # Private chat and sender must both match, even if a group ID was configured.
         if chat.get('type') != 'private' or str(chat.get('id')) != chat_id or str(sender.get('id')) != chat_id:
+            return
+        if (message.get('text') or '').strip() == '/status':
+            if self.status_snapshot is None:
+                text = '录制状态暂不可用。'
+            else:
+                tasks = self.status_snapshot()
+                recording = [task for task in tasks if task.get('state') == 'recording']
+                transcoding = [task for task in tasks if task.get('state') == 'transcoding']
+                lines = [f'正在录制：{len(recording)} 个', f'正在转码：{len(transcoding)} 个']
+                for title, group in (('录制中', recording), ('转码中', transcoding)):
+                    for task in group:
+                        try:
+                            started_at = datetime.fromisoformat(task['started_at']).strftime('%Y-%m-%d %H:%M:%S')
+                        except (KeyError, TypeError, ValueError):
+                            started_at = '未知'
+                        detail = f"\n{title}：{task.get('name') or '未知'}\n开始时间：{started_at}\n文件：{task.get('output', '未知')}"
+                        if len(('\n'.join(lines) + detail).encode('utf-8')) > 3800:
+                            lines.append('\n任务较多，其余未显示。')
+                            break
+                        lines.append(detail)
+                text = '\n'.join(lines)
+            try:
+                self._request(token, 'sendMessage', {'chat_id': chat_id, 'text': text}, timeout=15)
+            except Exception:
+                logging.warning('Telegram 录制状态发送失败')
             return
         urls = extract_urls(message)
         if not urls:
