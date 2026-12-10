@@ -26,6 +26,9 @@ import urllib.request
 from urllib.error import URLError, HTTPError
 from typing import Any
 import configparser
+import queue
+import glob
+import itertools
 import httpx
 from src import spider, stream
 from src.proxy import ProxyDetector
@@ -35,6 +38,7 @@ from src.recording_status import RecordingStatus
 from src.process_utils import stop_recording_process
 from src.supported_urls import PLATFORM_HOSTS, OVERSEAS_PLATFORM_HOSTS
 from src.telegram_receiver import TelegramReceiver
+from src.monitor_registry import MonitorRegistry
 from msg_push import (
     dingtalk, xizhi, tg_bot, send_email, bark, ntfy, pushplus
 )
@@ -55,17 +59,16 @@ max_request_lock = threading.Lock()
 error_window = []
 error_window_size = 10
 error_threshold = 5
-monitoring = 0
-running_list = []
+monitor_registry = MonitorRegistry()
+monitor_indices = itertools.count(1)
 url_tuples_list = []
-url_comments = []
 text_no_repeat_url = []
 create_var = locals()
 first_start = True
+next_monitor_start = 0.0
 exit_recording = False
 need_update_line_list = []
 first_run = True
-not_record_list = []
 start_display_time = datetime.datetime.now()
 global_proxy = False
 recording_time_list = {}
@@ -101,7 +104,7 @@ def display_info() -> None:
             time.sleep(5)
             if Path(sys.executable).name != 'pythonw.exe':
                 os.system(clear_command)
-            print(f"\r共监测{monitoring}个直播中", end=" | ")
+            print(f"\r共监测{monitor_registry.count}个直播中", end=" | ")
             print(f"同一时间访问网络的线程数: {max_request}", end=" | ")
             print(f"是否开启代理录制: {'是' if use_proxy else '否'}", end=" | ")
             if split_video_by_time:
@@ -118,7 +121,7 @@ def display_info() -> None:
 
             if len(recording) == 0:
                 time.sleep(5)
-                if monitoring == 0:
+                if monitor_registry.count == 0:
                     print("\r没有正在监测和录制的直播")
                 else:
                     print(f"\r没有正在录制的直播 循环监测间隔时间：{delay_default}秒")
@@ -382,52 +385,118 @@ def run_script(command: str) -> None:
 
 
 def clear_record_info(record_name: str, record_url: str) -> None:
-    global monitoring
     recording.discard(record_name)
-    if record_url in url_comments and record_url in running_list:
-        running_list.remove(record_url)
-        monitoring -= 1
-        color_obj.print_colored(f"[{record_name}]已经从录制列表中移除\n", color_obj.YELLOW)
 
 
-def direct_download_stream(source_url: str, save_path: str, record_name: str, live_url: str, platform: str) -> bool:
-    with status.task('recording', record_name, save_path):
+def direct_download_stream(source_url: str, save_path: str, record_name: str, live_url: str, platform: str,
+                           stop_event: threading.Event) -> bool:
+    """Download FLV while allowing an idle network read to be interrupted."""
+    chunks = queue.Queue(maxsize=8)
+    reader_stop = threading.Event()
+    reader_lock = threading.Lock()
+    finished = object()
+    failed = object()
+
+    def enqueue(item):
+        while not reader_stop.is_set():
+            with reader_lock:
+                if reader_stop.is_set():
+                    return
+                try:
+                    chunks.put_nowait(item)
+                    return
+                except queue.Full:
+                    pass
+            reader_stop.wait(0.2)
+
+    def read_stream():
         try:
-            with open(save_path, 'wb') as f:
-                client = httpx.Client(timeout=None)
-
-                headers = {}
-                header_params = get_record_headers(platform, live_url)
-                if header_params:
-                    key, value = header_params.split(":", 1)
-                    headers[key] = value
-
+            headers = {}
+            header_params = get_record_headers(platform, live_url)
+            if header_params:
+                key, value = header_params.split(':', 1)
+                headers[key] = value
+            timeout = httpx.Timeout(30, connect=15)
+            with httpx.Client(timeout=timeout) as client:
                 with client.stream('GET', source_url, headers=headers, follow_redirects=True) as response:
                     if response.status_code != 200:
                         logger.error(f"请求直播流失败，状态码: {response.status_code}")
-                        return False
-
-                    downloaded = 0
-                    chunk_size = 1024 * 16
-
-                    for chunk in response.iter_bytes(chunk_size):
-                        if live_url in url_comments or exit_recording:
-                            color_obj.print_colored(f"[{record_name}]录制时已被注释或请求停止,下载中断", color_obj.YELLOW)
-                            clear_record_info(record_name, live_url)
-                            return False
-
+                        enqueue(failed)
+                        return
+                    for chunk in response.iter_bytes(1024 * 16):
+                        if reader_stop.is_set():
+                            return
                         if chunk:
-                            f.write(chunk)
-                            downloaded += len(chunk)
-                    print()
-                    return True
+                            enqueue(chunk)
+            enqueue(finished)
         except Exception as e:
-            logger.error(f"FLV下载错误: {e} 发生错误的行数: {e.__traceback__.tb_lineno}")
+            if not reader_stop.is_set():
+                logger.error(f"FLV下载错误: {e}")
+                enqueue(failed)
+
+    with status.task('recording', record_name, save_path):
+        reader = threading.Thread(target=read_stream, daemon=True)
+        try:
+            with open(save_path, 'wb') as file:
+                reader.start()
+                while True:
+                    if stop_event.is_set() or exit_recording:
+                        with reader_lock:
+                            reader_stop.set()
+                            download_failed = False
+                            while True:
+                                try:
+                                    chunk = chunks.get_nowait()
+                                except queue.Empty:
+                                    break
+                                if chunk is failed:
+                                    download_failed = True
+                                elif chunk is not finished:
+                                    file.write(chunk)
+                        return not download_failed
+                    try:
+                        chunk = chunks.get(timeout=0.2)
+                    except queue.Empty:
+                        continue
+                    if chunk is finished:
+                        return True
+                    if chunk is failed:
+                        return False
+                    file.write(chunk)
+        except Exception as e:
+            logger.error(f"FLV保存错误: {e}")
             return False
+        finally:
+            reader_stop.set()
+
+
+def finalize_recording(record_name: str, save_file_path: str, save_type: str,
+                       script_command: str | None, segmented: bool) -> None:
+    if converts_to_mp4 and save_type in ('TS', 'FLV'):
+        if segmented:
+            pattern = re.escape(save_file_path).replace('%03d', r'\d{3,}')
+            file_paths = [path for path in glob.glob(glob.escape(save_file_path).replace('%03d', '*'))
+                          if re.fullmatch(pattern, path)]
+        else:
+            file_paths = [save_file_path]
+        for path in file_paths:
+            threading.Thread(target=converts_mp4, args=(path, delete_origin_file)).start()
+
+    if script_command:
+        logger.debug("开始执行脚本命令!")
+        if "python" in script_command:
+            params = [f'--record_name "{record_name}"', f'--save_file_path "{save_file_path}"',
+                      f'--save_type {save_type}', f'--split_video_by_time {segmented}',
+                      f'--converts_to_mp4 {converts_to_mp4}']
+        else:
+            params = [f'"{record_name.split(" ", maxsplit=1)[-1]}"', f'"{save_file_path}"', save_type,
+                      f'split_video_by_time:{segmented}', f'converts_to_mp4:{converts_to_mp4}']
+        run_script(script_command.strip() + ' ' + ' '.join(params))
+        logger.debug("脚本命令执行结束!")
 
 
 def check_subprocess(record_name: str, record_url: str, ffmpeg_command: list, save_type: str,
-                     script_command: str | None = None) -> bool:
+                     script_command: str | None = None, stop_event: threading.Event | None = None) -> bool:
     save_file_path = ffmpeg_command[-1]
     process = subprocess.Popen(
         ffmpeg_command, stdin=subprocess.PIPE, stderr=subprocess.STDOUT, startupinfo=get_startup_info(os_type)
@@ -442,56 +511,32 @@ def check_subprocess(record_name: str, record_url: str, ffmpeg_command: list, sa
         create_var[subs_thread_name].daemon = True
         create_var[subs_thread_name].start()
 
+    stopped = False
+    stop_completed = False
     with status.task('recording', record_name, save_file_path):
         while process.poll() is None:
-            if record_url in url_comments or exit_recording:
-                color_obj.print_colored(f"[{record_name}]录制时已被注释,本条线程将会退出", color_obj.YELLOW)
-                clear_record_info(record_name, record_url)
-                stop_recording_process(process)
-                return True
-            time.sleep(1)
+            if (stop_event and stop_event.is_set()) or exit_recording:
+                color_obj.print_colored(f"[{record_name}]停止监控，正在结束录制", color_obj.YELLOW)
+                stopped = True
+                stop_completed = stop_recording_process(process)
+                break
+            if stop_event:
+                stop_event.wait(0.2)
+            else:
+                time.sleep(0.2)
 
+    if process.stdin and not process.stdin.closed:
+        process.stdin.close()
     return_code = process.returncode
     stop_time = time.strftime('%Y-%m-%d %H:%M:%S')
-    if return_code == 0:
-        if converts_to_mp4 and save_type == 'TS':
-            if split_video_by_time:
-                file_paths = utils.get_file_paths(os.path.dirname(save_file_path))
-                prefix = os.path.basename(save_file_path).rsplit('_', maxsplit=1)[0]
-                for path in file_paths:
-                    if prefix in path:
-                        threading.Thread(target=converts_mp4, args=(path, delete_origin_file)).start()
-            else:
-                threading.Thread(target=converts_mp4, args=(save_file_path, delete_origin_file)).start()
+    if return_code == 0 or (stopped and stop_completed):
+        finalize_recording(record_name, save_file_path, save_type, script_command, split_video_by_time)
         print(f"\n{record_name} {stop_time} 直播录制完成\n")
-
-        if script_command:
-            logger.debug("开始执行脚本命令!")
-            if "python" in script_command:
-                params = [
-                    f'--record_name "{record_name}"',
-                    f'--save_file_path "{save_file_path}"',
-                    f'--save_type {save_type}',
-                    f'--split_video_by_time {split_video_by_time}',
-                    f'--converts_to_mp4 {converts_to_mp4}',
-                ]
-            else:
-                params = [
-                    f'"{record_name.split(" ", maxsplit=1)[-1]}"',
-                    f'"{save_file_path}"',
-                    save_type,
-                    f'split_video_by_time:{split_video_by_time}',
-                    f'converts_to_mp4:{converts_to_mp4}'
-                ]
-            script_command = script_command.strip() + ' ' + ' '.join(params)
-            run_script(script_command)
-            logger.debug("脚本命令执行结束!")
-
     else:
         color_obj.print_colored(f"\n{record_name} {stop_time} 直播录制出错,返回码: {return_code}\n", color_obj.RED)
 
     recording.discard(record_name)
-    return False
+    return stopped or bool(stop_event and stop_event.is_set())
 
 
 def clean_name(input_text):
@@ -545,10 +590,10 @@ def select_source_url(link, stream_info):
     return stream_info.get('record_url')
 
 
-def start_record(url_data: tuple, count_variable: int = -1) -> None:
+def start_record(url_data: tuple, count_variable: int, stop_event: threading.Event) -> None:
     global error_count
 
-    while True:
+    while not stop_event.is_set():
         try:
             record_finished = False
             run_once = False
@@ -577,7 +622,7 @@ def start_record(url_data: tuple, count_variable: int = -1) -> None:
 
             # print(f'\r代理地址:{proxy_address}')
             # print(f'\r全局代理:{global_proxy}')
-            while True:
+            while not stop_event.is_set():
                 try:
                     port_info = []
                     if record_url.find("douyin.com/") > -1:
@@ -1042,6 +1087,9 @@ def start_record(url_data: tuple, count_variable: int = -1) -> None:
                         logger.error(f'{record_url} {platform}直播地址')
                         return
 
+                    if stop_event.is_set():
+                        return
+
                     if anchor_name:
                         if '主播:' in anchor_name:
                             anchor_split: list = anchor_name.split('主播:')
@@ -1061,16 +1109,10 @@ def start_record(url_data: tuple, count_variable: int = -1) -> None:
                         anchor_name = clean_name(anchor_name)
                         record_name = f'序号{count_variable} {anchor_name}'
 
-                        if record_url in url_comments:
-                            print(f"[{anchor_name}]已被注释,本条线程将会退出")
-                            clear_record_info(record_name, record_url)
-                            return
-
                         if not url_data[-1] and run_once is False:
                             if new_record_url:
                                 need_update_line_list.append(
                                     f'{record_url}|{new_record_url},主播: {anchor_name.strip()}')
-                                not_record_list.append(new_record_url)
                             else:
                                 need_update_line_list.append(f'{record_url}|{record_url},主播: {anchor_name.strip()}')
                             run_once = True
@@ -1297,7 +1339,8 @@ def start_record(url_data: tuple, count_variable: int = -1) -> None:
                                             record_url,
                                             ffmpeg_command,
                                             record_save_type,
-                                            custom_script
+                                            custom_script,
+                                            stop_event
                                         )
                                         if comment_end:
                                             return
@@ -1331,15 +1374,19 @@ def start_record(url_data: tuple, count_variable: int = -1) -> None:
                                             recording_time_list[record_name] = [start_record_time, record_quality_zh]
 
                                             download_success = direct_download_stream(
-                                                flv_url, save_file_path, record_name, record_url, platform
+                                                flv_url, save_file_path, record_name, record_url, platform, stop_event
                                             )
 
                                             if download_success:
                                                 record_finished = True
+                                                if os.path.exists(save_file_path) and os.path.getsize(save_file_path) > 0:
+                                                    finalize_recording(record_name, save_file_path, 'FLV', custom_script, False)
                                                 print(
                                                     f"\n{anchor_name} {time.strftime('%Y-%m-%d %H:%M:%S')} 直播录制完成\n")
 
                                             recording.discard(record_name)
+                                            if stop_event.is_set():
+                                                return
                                         else:
                                             logger.debug("未找到FLV直播流，跳过录制")
                                     except Exception as e:
@@ -1389,7 +1436,8 @@ def start_record(url_data: tuple, count_variable: int = -1) -> None:
                                             record_url,
                                             ffmpeg_command,
                                             record_save_type,
-                                            custom_script
+                                            custom_script,
+                                            stop_event
                                         )
                                         if comment_end:
                                             return
@@ -1400,31 +1448,6 @@ def start_record(url_data: tuple, count_variable: int = -1) -> None:
                                             error_count += 1
                                             error_window.append(1)
 
-                                    try:
-                                        if converts_to_mp4:
-                                            seg_file_path = f"{full_path}/{anchor_name}_{title_in_name}{now}_%03d.mp4"
-                                            if split_video_by_time:
-                                                segment_video(
-                                                    save_file_path, seg_file_path,
-                                                    segment_format='mp4', segment_time=split_time,
-                                                    is_original_delete=delete_origin_file
-                                                )
-                                            else:
-                                                threading.Thread(
-                                                    target=converts_mp4,
-                                                    args=(save_file_path, delete_origin_file)
-                                                ).start()
-
-                                        else:
-                                            seg_file_path = f"{full_path}/{anchor_name}_{title_in_name}{now}_%03d.flv"
-                                            if split_video_by_time:
-                                                segment_video(
-                                                    save_file_path, seg_file_path,
-                                                    segment_format='flv', segment_time=split_time,
-                                                    is_original_delete=delete_origin_file
-                                                )
-                                    except Exception as e:
-                                        logger.error(f"转码失败: {e} ")
 
                                 elif record_save_type == "MKV":
                                     filename = anchor_name + f'_{title_in_name}' + now + ".mkv"
@@ -1463,7 +1486,8 @@ def start_record(url_data: tuple, count_variable: int = -1) -> None:
                                             record_url,
                                             ffmpeg_command,
                                             record_save_type,
-                                            custom_script
+                                            custom_script,
+                                            stop_event
                                         )
                                         if comment_end:
                                             return
@@ -1510,7 +1534,8 @@ def start_record(url_data: tuple, count_variable: int = -1) -> None:
                                             record_url,
                                             ffmpeg_command,
                                             record_save_type,
-                                            custom_script
+                                            custom_script,
+                                            stop_event
                                         )
                                         if comment_end:
                                             return
@@ -1546,21 +1571,10 @@ def start_record(url_data: tuple, count_variable: int = -1) -> None:
                                                 record_url,
                                                 ffmpeg_command,
                                                 record_save_type,
-                                                custom_script
+                                                custom_script,
+                                                stop_event
                                             )
                                             if comment_end:
-                                                if converts_to_mp4:
-                                                    file_paths = utils.get_file_paths(os.path.dirname(save_file_path))
-                                                    prefix = os.path.basename(save_file_path).rsplit('_', maxsplit=1)[0]
-                                                    for path in file_paths:
-                                                        if prefix in path:
-                                                            try:
-                                                                threading.Thread(
-                                                                    target=converts_mp4,
-                                                                    args=(path, delete_origin_file)
-                                                                ).start()
-                                                            except subprocess.CalledProcessError as e:
-                                                                logger.error(f"转码失败: {e} ")
                                                 return
 
                                         except subprocess.CalledProcessError as e:
@@ -1590,12 +1604,10 @@ def start_record(url_data: tuple, count_variable: int = -1) -> None:
                                                 record_url,
                                                 ffmpeg_command,
                                                 record_save_type,
-                                                custom_script
+                                                custom_script,
+                                                stop_event
                                             )
                                             if comment_end:
-                                                threading.Thread(
-                                                    target=converts_mp4, args=(save_file_path, delete_origin_file)
-                                                ).start()
                                                 return
 
                                         except subprocess.CalledProcessError as e:
@@ -1633,11 +1645,11 @@ def start_record(url_data: tuple, count_variable: int = -1) -> None:
                     x = num
 
                 # 这里是正常循环
-                while x:
+                while x and not stop_event.is_set():
                     x = x - 1
                     if loop_time:
                         print(f'\r{anchor_name}循环等待{x}秒 ', end="")
-                    time.sleep(1)
+                    stop_event.wait(1)
                 if loop_time:
                     print('\r检测直播间中...', end="")
         except Exception as e:
@@ -1645,7 +1657,7 @@ def start_record(url_data: tuple, count_variable: int = -1) -> None:
             with max_request_lock:
                 error_count += 1
                 error_window.append(1)
-            time.sleep(2)
+            stop_event.wait(2)
 
 
 def backup_file(file_path: str, backup_dir_path: str, limit_counts: int = 6) -> None:
@@ -1806,7 +1818,7 @@ while True:
             with open(url_config_file, 'r', encoding=text_encoding) as file:
                 ini_URL_content = file.read().strip()
 
-        if not ini_URL_content.strip() and not telegram_enabled:
+        if not ini_URL_content.strip() and not telegram_enabled and first_start:
             input_url = input('请输入要录制的主播直播间网址（尽量使用PC网页端的直播间地址）:\n')
             with open(url_config_file, 'w', encoding=text_encoding) as file:
                 file.write(input_url)
@@ -1959,8 +1971,10 @@ while True:
         return re.search(pattern, string) is not None
 
 
+    pending_monitor_start = False
     try:
-        url_comments, line_list, url_line_list = [[] for _ in range(3)]
+        url_tuples_list = []
+        line_list, url_line_list = [[] for _ in range(2)]
         with (open(url_config_file, "r", encoding=text_encoding, errors='ignore') as file):
             for origin_line in file:
                 if origin_line in line_list:
@@ -2034,10 +2048,7 @@ while True:
                             new_url = url.split('?')[0] + f'?host_id={host_id.group(1)}'
                             url = update_file(url_config_file, old_str=url, new_str=new_url)
 
-                    url_comments = [i for i in url_comments if url not in i]
-                    if is_comment_line:
-                        url_comments.append(url)
-                    else:
+                    if not is_comment_line:
                         new_line = (quality, url, name)
                         url_tuples_list.append(new_line)
                 else:
@@ -2056,25 +2067,35 @@ while True:
                     start_with = None
                     new_word = replace_words[1]
                 update_file(url_config_file, old_str=replace_words[0], new_str=new_word, start_str=start_with)
+                new_url = new_word.split(',', 1)[0]
+                if new_url != replace_words[0] and not start_with:
+                    monitor_registry.rename(replace_words[0], new_url)
+                    url_tuples_list = [(quality, new_url if url == replace_words[0] else url, name)
+                                       for quality, url, name in url_tuples_list]
 
         text_no_repeat_url = list(set(url_tuples_list))
+        monitor_registry.reconcile({url_tuple[1] for url_tuple in text_no_repeat_url})
+        pending_monitor_start = False
+        for url_tuple in text_no_repeat_url:
+            if monitor_registry.contains(url_tuple[1]):
+                continue
+            if time.monotonic() < next_monitor_start:
+                pending_monitor_start = True
+                continue
 
-        if len(text_no_repeat_url) > 0:
-            for url_tuple in text_no_repeat_url:
-                monitoring = len(running_list)
+            def run_monitor(stop_event, entry=url_tuple):
+                index = next(monitor_indices)
+                try:
+                    start_record(entry, index, stop_event)
+                finally:
+                    prefix = f'序号{index} '
+                    for name in recording.copy():
+                        if name.startswith(prefix):
+                            recording.discard(name)
 
-                if url_tuple[1] in not_record_list:
-                    continue
-
-                if url_tuple[1] not in running_list:
-                    print(f"\r{'新增' if not first_start else '传入'}地址: {url_tuple[1]}")
-                    monitoring += 1
-                    args = [url_tuple, monitoring]
-                    create_var[f'thread_{monitoring}'] = threading.Thread(target=start_record, args=args)
-                    create_var[f'thread_{monitoring}'].daemon = True
-                    create_var[f'thread_{monitoring}'].start()
-                    running_list.append(url_tuple[1])
-                    time.sleep(local_delay_default)
+            if monitor_registry.start(url_tuple[1], run_monitor, ()):
+                print(f"\r{'新增' if not first_start else '传入'}地址: {url_tuple[1]}")
+                next_monitor_start = time.monotonic() + max(0, local_delay_default)
         url_tuples_list = []
         first_start = False
 
@@ -2088,4 +2109,7 @@ while True:
         t2.start()
         first_run = False
 
-    time.sleep(3)
+    if pending_monitor_start:
+        time.sleep(min(3, max(0.1, next_monitor_start - time.monotonic())))
+    else:
+        time.sleep(3)

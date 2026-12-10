@@ -5,7 +5,7 @@ import signal
 import subprocess
 
 
-def stop_recording_process(process: subprocess.Popen, timeout: float = 15) -> None:
+def stop_recording_process(process: subprocess.Popen, timeout: float = 15) -> bool:
     """Ask FFmpeg to finish, then force it to stop if it does not exit in time."""
     try:
         if os.name == 'nt':
@@ -19,7 +19,7 @@ def stop_recording_process(process: subprocess.Popen, timeout: float = 15) -> No
         pass
 
     try:
-        process.wait(timeout=timeout)
+        return process.wait(timeout=timeout) in (0, 255)
     except subprocess.TimeoutExpired:
         logging.warning('FFmpeg 未能在 %s 秒内退出，将强制终止', timeout)
         try:
@@ -27,3 +27,4 @@ def stop_recording_process(process: subprocess.Popen, timeout: float = 15) -> No
         except ProcessLookupError:
             pass
         process.wait()
+        return False

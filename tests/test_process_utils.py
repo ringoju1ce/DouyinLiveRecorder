@@ -15,8 +15,9 @@ spec.loader.exec_module(module)
 class StopRecordingProcessTest(unittest.TestCase):
     def test_graceful_stop(self):
         process = Mock()
+        process.wait.return_value = 255
         with patch.object(module.os, 'name', 'posix'):
-            module.stop_recording_process(process)
+            self.assertTrue(module.stop_recording_process(process))
         process.send_signal.assert_called_once_with(signal.SIGINT)
         process.wait.assert_called_once_with(timeout=15)
         process.kill.assert_not_called()
@@ -25,7 +26,7 @@ class StopRecordingProcessTest(unittest.TestCase):
         process = Mock()
         process.wait.side_effect = [subprocess.TimeoutExpired('ffmpeg', 15), 0]
         with patch.object(module.os, 'name', 'posix'):
-            module.stop_recording_process(process)
+            self.assertFalse(module.stop_recording_process(process))
         process.kill.assert_called_once_with()
         self.assertEqual(process.wait.call_count, 2)
         process.wait.assert_any_call(timeout=15)
