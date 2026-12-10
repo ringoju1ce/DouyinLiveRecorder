@@ -88,7 +88,7 @@ def append_urls(path, lock, urls):
 
 
 class TelegramReceiver:
-    def __init__(self, path, file_lock, status_snapshot=None):
+    def __init__(self, path, file_lock, status_snapshot=None, recording_directory=None):
         self.path = path
         self.file_lock = file_lock
         self.status_snapshot = status_snapshot
@@ -96,7 +96,7 @@ class TelegramReceiver:
         self.settings = (False, '', '')
         self.started = False
         self.menu = TelegramMenu(path, file_lock, lambda *args, **kwargs: self._request(*args, **kwargs),
-                                 supported_url, url_key)
+                                 supported_url, url_key, recording_directory)
 
     def configure(self, enabled, token, chat_id):
         with self.lock:

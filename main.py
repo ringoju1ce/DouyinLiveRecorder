@@ -37,7 +37,7 @@ from src import utils
 from src.recording_status import RecordingStatus
 from src.process_utils import stop_recording_process
 from src.supported_urls import PLATFORM_HOSTS, OVERSEAS_PLATFORM_HOSTS
-from src.telegram_receiver import TelegramReceiver
+from src.telegram_receiver import TelegramReceiver, url_key
 from src.monitor_registry import MonitorRegistry
 from msg_push import (
     dingtalk, xizhi, tg_bot, send_email, bark, ntfy, pushplus
@@ -1107,6 +1107,7 @@ def start_record(url_data: tuple, count_variable: int, stop_event: threading.Eve
                             error_window.append(1)
                     else:
                         anchor_name = clean_name(anchor_name)
+                        recording_directories[url_key(record_url)] = (platform, anchor_name)
                         record_name = f'序号{count_variable} {anchor_name}'
 
                         if not url_data[-1] and run_once is False:
@@ -1768,7 +1769,26 @@ def read_config_value(config_parser: configparser.RawConfigParser, section: str,
 
 
 options = {"是": True, "否": False}
-telegram_receiver = TelegramReceiver(url_config_file, file_update_lock, status.snapshot)
+recording_directories = {}
+
+
+def telegram_recording_directory(entry):
+    if not globals().get('folder_by_author', False):
+        return None
+    info = recording_directories.get(entry['key'])
+    if info:
+        platform, detected_name = info
+    elif 'douyin.com/' in entry['url']:
+        platform, detected_name = '抖音直播', None
+    else:
+        return None
+    name = clean_name(entry['name']) if entry['name'] != entry['url'] else detected_name
+    if not name:
+        return None
+    return os.path.join(globals().get('video_save_path') or default_path, platform, name)
+
+
+telegram_receiver = TelegramReceiver(url_config_file, file_update_lock, status.snapshot, telegram_recording_directory)
 config = configparser.RawConfigParser()
 language = read_config_value(config, '录制设置', 'language(zh_cn/en)', "zh_cn")
 skip_proxy_check = options.get(read_config_value(config, '录制设置', '是否跳过代理检测(是/否)', "否"), False)

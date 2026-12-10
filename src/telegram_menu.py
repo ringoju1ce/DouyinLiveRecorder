@@ -10,12 +10,13 @@ import tempfile
 class TelegramMenu:
     PAGE_SIZE = 8
 
-    def __init__(self, path, file_lock, request, supported_url, url_key):
+    def __init__(self, path, file_lock, request, supported_url, url_key, recording_directory=None):
         self.path = path
         self.file_lock = file_lock
         self.request = request
         self.supported_url = supported_url
         self.url_key = url_key
+        self.recording_directory = recording_directory
         self.chat_id = None
         self.message_id = None
         self.entries = {}
@@ -195,6 +196,7 @@ class TelegramMenu:
             buttons = [[{'text': '修改直播间备注', 'callback_data': 'n:' + value}],
                        [{'text': monitor_action[0], 'callback_data': monitor_action[1] + value}],
                        [{'text': '删除直播间', 'callback_data': 'd:' + value}],
+                       [{'text': 'IA上传设置', 'callback_data': 'i:' + value}],
                        [{'text': '返回列表', 'callback_data': f'b:{self.page}'}]]
             text = f"{entry['name']}\n{entry['url']}"
             if len(text.encode('utf-8')) > 3800:
@@ -202,6 +204,41 @@ class TelegramMenu:
             self._edit(token, chat_id, text, buttons)
             self.selected_token = value
             self.mode = 'detail'
+        elif action in ('i', 'x', 'c', 'q') and value == self.selected_token:
+            if action == 'q' and self.mode == 'ia':
+                self.mode = 'list'
+                self.callback({'message': message, 'from': sender, 'data': 'v:' + value}, token, chat_id)
+                return
+            if (action == 'i' and self.mode != 'detail') or (action in ('x', 'c') and self.mode != 'ia') or action == 'q':
+                return
+            matches = [entry for entry in self._read() if entry['key'] == key]
+            if len(matches) != 1:
+                self.show(token, chat_id, edit=True)
+                return
+            directory = self.recording_directory(matches[0]) if self.recording_directory else None
+            if not directory:
+                self.request(token, 'sendMessage', {'chat_id': chat_id, 'text': '无法确定主播录制目录，请等待主播信息识别完成，并开启按作者区分保存文件夹。'}, timeout=15)
+                return
+            try:
+                if action in ('x', 'c'):
+                    os.makedirs(directory, exist_ok=True)
+                    marker = os.path.join(directory, '.iaignore' if action == 'x' else '.iaatoclean')
+                    if os.path.exists(marker):
+                        os.remove(marker)
+                    else:
+                        with open(marker, 'x'):
+                            pass
+                ignored = os.path.exists(os.path.join(directory, '.iaignore'))
+                clean = os.path.exists(os.path.join(directory, '.iaatoclean'))
+            except OSError:
+                logging.exception('Telegram 修改 IA 上传设置失败')
+                self.request(token, 'sendMessage', {'chat_id': chat_id, 'text': '修改 IA 上传设置失败，请检查录制目录权限。'}, timeout=15)
+                return
+            buttons = [[{'text': '启用IA自动上传' if ignored else '禁用IA自动上传', 'callback_data': 'x:' + value}],
+                       [{'text': '禁用IA上传完毕后删除本地文件' if clean else '启用IA上传完毕后删除本地文件', 'callback_data': 'c:' + value}],
+                       [{'text': '返回', 'callback_data': 'q:' + value}]]
+            self._edit(token, chat_id, 'IA上传设置', buttons)
+            self.mode = 'ia'
         elif action == 'n' and self.mode == 'detail' and value == self.selected_token:
             self._edit(token, chat_id, '请发送新的直播间备注。',
                        [[{'text': '取消', 'callback_data': f'b:{self.page}'}]])
