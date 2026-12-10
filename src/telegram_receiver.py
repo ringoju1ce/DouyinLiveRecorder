@@ -10,6 +10,7 @@ import urllib.request
 from datetime import datetime
 
 from .supported_urls import PLATFORM_HOSTS
+from .telegram_menu import TelegramMenu
 
 URL_PATTERN = re.compile(r'https?://[^\s<>"\',，。！？、；：）】》]+', re.IGNORECASE)
 TRAILING_PUNCTUATION = '.,!?;:)]}，。！？、；：）】》'
@@ -94,6 +95,8 @@ class TelegramReceiver:
         self.lock = threading.Lock()
         self.settings = (False, '', '')
         self.started = False
+        self.menu = TelegramMenu(path, file_lock, lambda *args, **kwargs: self._request(*args, **kwargs),
+                                 supported_url, url_key)
 
     def configure(self, enabled, token, chat_id):
         with self.lock:
@@ -123,11 +126,17 @@ class TelegramReceiver:
         return payload.get('result')
 
     def _handle(self, update, token, chat_id):
+        if update.get('callback_query'):
+            self.menu.callback(update['callback_query'], token, chat_id)
+            return
         message = update.get('message') or {}
         chat = message.get('chat') or {}
         sender = message.get('from') or {}
         # Private chat and sender must both match, even if a group ID was configured.
         if chat.get('type') != 'private' or str(chat.get('id')) != chat_id or str(sender.get('id')) != chat_id:
+            return
+        if (message.get('text') or '').strip() == '/list':
+            self.menu.command(token, chat_id)
             return
         if (message.get('text') or '').strip() == '/status':
             if self.status_snapshot is None:
@@ -156,6 +165,8 @@ class TelegramReceiver:
             return
         urls = extract_urls(message)
         if not urls:
+            if message.get('text'):
+                self.menu.rename(message['text'], token, chat_id)
             return
         added, existing, unsupported = append_urls(self.path, self.file_lock, urls)
         parts = []
@@ -189,7 +200,7 @@ class TelegramReceiver:
                         continue
                     offset = updates[-1]['update_id'] + 1 if updates else None
                     active = settings
-                params = {'timeout': 20, 'allowed_updates': ['message']}
+                params = {'timeout': 20, 'allowed_updates': ['message', 'callback_query']}
                 if offset is not None:
                     params['offset'] = offset
                 updates = self._request(token, 'getUpdates', params) or []
