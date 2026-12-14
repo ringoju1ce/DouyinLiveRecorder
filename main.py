@@ -703,8 +703,8 @@ def start_record(url_data: tuple, count_variable: int, stop_event: threading.Eve
                             port_info = asyncio.run(stream.get_bilibili_stream_url(
                                 json_data, video_quality=record_quality, cookies=bili_cookie, proxy_addr=proxy_address))
 
-                    elif record_url.find("http://xhslink.com/") > -1 or \
-                            record_url.find("https://www.xiaohongshu.com/") > -1:
+                    elif record_url.startswith(("http://xhslink.com/", "https://xhslink.com/",
+                                                "https://www.xiaohongshu.com/")):
                         platform = '小红书直播'
                         with semaphore:
                             port_info = asyncio.run(spider.get_xhs_stream_url(
