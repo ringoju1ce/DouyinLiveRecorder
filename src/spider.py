@@ -100,10 +100,11 @@ async def get_douyin_web_stream_data(url: str, proxy_addr: OptionalStr = None, c
             if not json_str:
                 raise Exception("it triggered risk control")
             json_data = json.loads(json_str)['data']
-            if not json_data['data']:
-                raise Exception(f"{url} VR live is not supported")
+            anchor_name = json_data['user']['nickname']
+            if json_data['data'] == []:
+                return {'anchor_name': anchor_name, 'room_data_missing': True}
             room_data = json_data['data'][0]
-            room_data['anchor_name'] = json_data['user']['nickname']
+            room_data['anchor_name'] = anchor_name
         except Exception as e:
             raise Exception(f"Douyin web data fetch error, because {e}.")
 

@@ -1100,12 +1100,7 @@ def start_record(url_data: tuple, count_variable: int, stop_event: threading.Eve
                     else:
                         anchor_name = port_info.get("anchor_name", '')
 
-                    if not port_info.get("anchor_name", ''):
-                        print(f'序号{count_variable} 网址内容获取失败,进行重试中...获取失败的地址是:{url_data}')
-                        with max_request_lock:
-                            error_count += 1
-                            error_window.append(1)
-                    else:
+                    if port_info.get("anchor_name"):
                         anchor_name = clean_name(anchor_name)
                         recording_directories[url_key(record_url)] = (platform, anchor_name)
                         record_name = f'序号{count_variable} {anchor_name}'
@@ -1118,6 +1113,12 @@ def start_record(url_data: tuple, count_variable: int, stop_event: threading.Eve
                                 need_update_line_list.append(f'{record_url}|{record_url},主播: {anchor_name.strip()}')
                             run_once = True
 
+                    if not port_info.get("anchor_name") or port_info.get("room_data_missing"):
+                        print(f'序号{count_variable} 网址内容获取失败,进行重试中...获取失败的地址是:{url_data}')
+                        with max_request_lock:
+                            error_count += 1
+                            error_window.append(1)
+                    else:
                         push_at = datetime.datetime.today().strftime('%Y-%m-%d %H:%M:%S')
                         if port_info['is_live'] is False:
                             print(f"\r{record_name} 等待直播... ")
