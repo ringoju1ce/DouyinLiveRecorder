@@ -196,7 +196,8 @@ async def get_douyin_app_stream_data(url: str, proxy_addr: OptionalStr = None, c
                 room_data = await get_app_data(_room_id, _sec_uid)
             except UnsupportedUrlError:
                 unique_id = await get_unique_id(url, proxy_addr=proxy_addr)
-                return await get_douyin_stream_data(f'https://live.douyin.com/{unique_id}')
+                return await get_douyin_web_stream_data(
+                    f'https://live.douyin.com/{unique_id}', proxy_addr=proxy_addr, cookies=cookies)
 
         if room_data['status'] == 2:
             if 'stream_url' not in room_data:
