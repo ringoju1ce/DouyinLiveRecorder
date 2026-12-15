@@ -99,10 +99,15 @@ async def get_douyin_web_stream_data(url: str, proxy_addr: OptionalStr = None, c
             json_str = await async_req(url=api, proxy_addr=proxy_addr, headers=headers)
             if not json_str:
                 raise Exception("it triggered risk control")
-            json_data = json.loads(json_str)['data']
+            response = json.loads(json_str)
+            if response['status_code'] != 0:
+                raise RuntimeError(f"API returned status code {response['status_code']}")
+            json_data = response['data']
             anchor_name = json_data['user']['nickname']
             if json_data['data'] == []:
-                return {'anchor_name': anchor_name, 'room_data_missing': True}
+                if anchor_name and json_data.get('enter_room_id') == '' and json_data.get('room_status') == 2:
+                    return {'anchor_name': anchor_name, 'no_live_room': True}
+                raise RuntimeError("API did not return room details")
             room_data = json_data['data'][0]
             room_data['anchor_name'] = anchor_name
         except Exception as e:

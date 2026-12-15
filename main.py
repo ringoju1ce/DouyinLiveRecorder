@@ -590,6 +590,41 @@ def select_source_url(link, stream_info):
     return stream_info.get('record_url')
 
 
+NO_LIVE_ROOM_SUFFIX = '（暂无直播间）'
+
+
+def sync_douyin_room_remark(url: str, anchor_name: str, no_live_room: bool) -> None:
+    with file_update_lock:
+        with open(url_config_file, 'r+', encoding=text_encoding) as file:
+            lines = file.readlines()
+            for index, line in enumerate(lines):
+                if line.lstrip().startswith('#'):
+                    continue
+                content = line.rstrip('\r\n')
+                parts = re.split('([,，])', content)
+                for field in (0, 2):
+                    if field < len(parts) and parts[field].strip() == url:
+                        break
+                else:
+                    continue
+                remark_index = field + 2
+                if remark_index < len(parts):
+                    remark = parts[remark_index].rstrip()
+                    base = remark.removesuffix(NO_LIVE_ROOM_SUFFIX)
+                    parts[remark_index] = (base or f'主播: {anchor_name}') + (
+                        NO_LIVE_ROOM_SUFFIX if no_live_room else '')
+                else:
+                    parts.extend([',', f'主播: {anchor_name}' + (
+                        NO_LIVE_ROOM_SUFFIX if no_live_room else '')])
+                updated = ''.join(parts) + line[len(content):]
+                if updated != line:
+                    lines[index] = updated
+                    file.seek(0)
+                    file.writelines(lines)
+                    file.truncate()
+                return
+
+
 def start_record(url_data: tuple, count_variable: int, stop_event: threading.Event) -> None:
     global error_count
 
@@ -597,6 +632,7 @@ def start_record(url_data: tuple, count_variable: int, stop_event: threading.Eve
         try:
             record_finished = False
             run_once = False
+            no_live_room = False
             start_pushed = False
             new_record_url = ''
             count_time = time.time()
@@ -1101,11 +1137,14 @@ def start_record(url_data: tuple, count_variable: int, stop_event: threading.Eve
                         anchor_name = port_info.get("anchor_name", '')
 
                     if port_info.get("anchor_name"):
-                        anchor_name = clean_name(anchor_name)
+                        anchor_name = clean_name(anchor_name.removesuffix(NO_LIVE_ROOM_SUFFIX))
                         recording_directories[url_key(record_url)] = (platform, anchor_name)
                         record_name = f'序号{count_variable} {anchor_name}'
 
-                        if not url_data[-1] and run_once is False:
+                        if platform == '抖音直播':
+                            no_live_room = bool(port_info.get("no_live_room"))
+                            sync_douyin_room_remark(record_url, anchor_name, no_live_room)
+                        elif not url_data[-1] and run_once is False:
                             if new_record_url:
                                 need_update_line_list.append(
                                     f'{record_url}|{new_record_url},主播: {anchor_name.strip()}')
@@ -1113,11 +1152,13 @@ def start_record(url_data: tuple, count_variable: int, stop_event: threading.Eve
                                 need_update_line_list.append(f'{record_url}|{record_url},主播: {anchor_name.strip()}')
                             run_once = True
 
-                    if not port_info.get("anchor_name") or port_info.get("room_data_missing"):
+                    if not port_info.get("anchor_name"):
                         print(f'序号{count_variable} 网址内容获取失败,进行重试中...获取失败的地址是:{url_data}')
                         with max_request_lock:
                             error_count += 1
                             error_window.append(1)
+                    elif port_info.get("no_live_room"):
+                        print(f"\r{record_name} 暂无直播间，继续监控... ")
                     else:
                         push_at = datetime.datetime.today().strftime('%Y-%m-%d %H:%M:%S')
                         if port_info['is_live'] is False:
@@ -1644,6 +1685,9 @@ def start_record(url_data: tuple, count_variable: int, stop_event: threading.Eve
 
                 else:
                     x = num
+
+                if no_live_room:
+                    x = 30 * 60
 
                 # 这里是正常循环
                 while x and not stop_event.is_set():
