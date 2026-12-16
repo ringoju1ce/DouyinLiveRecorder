@@ -1180,7 +1180,7 @@ def start_record(url_data: tuple, count_variable: int, stop_event: threading.Eve
                             run_once = True
 
                     if not port_info.get("anchor_name"):
-                        dashboard.update(count_variable, f'序号{count_variable} {anchor_name or record_url}', '检查失败，等待重试')
+                        dashboard.update(count_variable, f'序号{count_variable} {re.sub(r'^主播\s*[:：]\s*', '', anchor_name or record_url)}', '检查失败，等待重试')
                         print(f'序号{count_variable} 网址内容获取失败,进行重试中...获取失败的地址是:{url_data}')
                         with max_request_lock:
                             error_count += 1
@@ -1686,7 +1686,7 @@ def start_record(url_data: tuple, count_variable: int, stop_event: threading.Eve
                                 count_time = time.time()
 
                 except Exception as e:
-                    dashboard.update(count_variable, f'序号{count_variable} {anchor_name or record_url}',
+                    dashboard.update(count_variable, f'序号{count_variable} {re.sub(r'^主播\s*[:：]\s*', '', anchor_name or record_url)}',
                                      '检查失败，等待重试')
                     logger.error(f"错误信息: {e} 发生错误的行数: {e.__traceback__.tb_lineno}")
                     with max_request_lock:
@@ -2167,7 +2167,7 @@ while True:
 
             def run_monitor(stop_event, entry=url_tuple):
                 index = next(monitor_indices)
-                dashboard.update(index, f'序号{index} {entry[2] or entry[1]}', '检查中')
+                dashboard.update(index, f'序号{index} {re.sub(r'^主播\s*[:：]\s*', '', entry[2] or entry[1])}', '检查中')
                 try:
                     start_record(entry, index, stop_event)
                 finally:
