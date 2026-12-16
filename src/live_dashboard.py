@@ -4,10 +4,22 @@ import os
 import re
 import threading
 import time
+import unicodedata
 
 
 def terminal_text(value):
     return re.sub(r'[\x00-\x1f\x7f-\x9f]', ' ', str(value))
+
+
+def display_width(value):
+    return sum(0 if unicodedata.combining(char) or unicodedata.category(char) in ('Cf', 'Mn', 'Me')
+               else 2 if unicodedata.east_asian_width(char) in ('W', 'F') else 1
+               for char in value)
+
+
+def align_name(name, width):
+    name = terminal_text(name)
+    return name + ' ' * (width - display_width(name) + 2)
 
 
 class LiveDashboard:
@@ -35,12 +47,13 @@ class LiveDashboard:
             now = datetime.datetime.now().astimezone()
             lines = ['直播录制器',
                      f'监控 {len(rooms)}  |  录制 {len(recordings)}  |  转码 {len(conversions)}', '']
+            name_width = max((display_width(terminal_text(name)) for name, _ in rooms.values()), default=0)
             active = {task['name']: task for task in recordings}
             for name, state in sorted(rooms.values(), key=lambda row: row[0] not in active):
                 task = active.pop(name, None)
-                lines.append(self.task_line(task, '录制中', now) if task else
-                             f'{terminal_text(name)}  {state}')
-            lines.extend(self.task_line(task, '录制中', now) for task in active.values())
+                lines.append(self.task_line(task, '录制中', now, name_width) if task else
+                             f'{align_name(name, name_width)}{state}')
+            lines.extend(self.task_line(task, '录制中', now, name_width) for task in active.values())
             if conversions:
                 lines.extend(('', '正在转码'))
                 lines.extend(self.task_line(task, '转码中', now) for task in conversions)
@@ -51,12 +64,12 @@ class LiveDashboard:
             time.sleep(5)
 
     @staticmethod
-    def task_line(task, state, now):
+    def task_line(task, state, now, name_width=0):
         started = datetime.datetime.fromisoformat(task['started_at'])
         elapsed = max(0, int((now - started).total_seconds()))
         name = terminal_text(task['name'])
         filename = terminal_text(os.path.basename(task['output']))
-        return f'{name}  {state}  {datetime.timedelta(seconds=elapsed)}  {filename}'
+        return f'{align_name(name, name_width)}{state}  {datetime.timedelta(seconds=elapsed)}  {filename}'
 
 
 class LogOutput:
