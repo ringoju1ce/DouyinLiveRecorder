@@ -611,7 +611,15 @@ def read_recording_remark(url: str) -> str:
                     continue
                 fields = re.split('[,，]', line, maxsplit=2)
                 index = 0 if fields[0] not in ('原画', '蓝光', '超清', '高清', '标清', '流畅') else 1
-                if index >= len(fields) or url_key(fields[index].strip()) != key:
+                if index >= len(fields):
+                    continue
+                candidate = fields[index].strip()
+                if not candidate or any(char.isspace() for char in candidate):
+                    continue
+                try:
+                    if url_key(candidate) != key:
+                        continue
+                except ValueError:
                     continue
                 remark = fields[index + 1].strip() if index + 1 < len(fields) else ''
                 return re.sub(r'^主播\s*[:：]\s*', '', remark)
