@@ -459,7 +459,7 @@ def direct_download_stream(source_url: str, save_path: str, record_name: str, li
 
 def finalize_recording(record_name: str, save_file_path: str, save_type: str,
                        script_command: str | None, segmented: bool) -> None:
-    if converts_to_mp4 and save_type in ('TS', 'FLV'):
+    if converts_to_mp4 and save_type.upper() in ('TS', 'FLV'):
         if segmented:
             pattern = re.escape(save_file_path).replace('%03d', r'\d{3,}')
             file_paths = [path for path in glob.glob(glob.escape(save_file_path).replace('%03d', '*'))
@@ -1910,7 +1910,10 @@ while True:
     folder_by_title = options.get(read_config_value(config, '录制设置', '保存文件夹是否以标题区分', "否"), False)
     filename_by_title = options.get(read_config_value(config, '录制设置', '保存文件名是否包含标题', "否"), False)
     clean_emoji = options.get(read_config_value(config, '录制设置', '是否去除名称中的表情符号', "是"), True)
-    video_save_type = read_config_value(config, '录制设置', '视频保存格式ts|mkv|flv|mp4|mp3音频|m4a音频', "ts")
+    configured_save_type = read_config_value(config, '录制设置', '视频保存格式ts|mkv|flv|mp4|mp3音频|m4a音频', "ts")
+    video_save_type_list = ("FLV", "MKV", "TS", "MP4", "MP3音频", "M4A音频", "MP3", "M4A")
+    normalized_save_type = configured_save_type.upper() if configured_save_type else "TS"
+    video_save_type = normalized_save_type if normalized_save_type in video_save_type_list else "TS"
     video_record_quality = read_config_value(config, '录制设置', '原画|超清|高清|标清|流畅', "原画")
     use_proxy = options.get(read_config_value(config, '录制设置', '是否使用代理ip(是/否)', "是"), False)
     proxy_addr_bak = read_config_value(config, '录制设置', '代理地址', "")
@@ -2027,12 +2030,6 @@ while True:
     lianjie_cookie = read_config_value(config, 'Cookie', 'lianjie_cookie', '')
     laixiu_cookie = read_config_value(config, 'Cookie', 'laixiu_cookie', '')
     picarto_cookie = read_config_value(config, 'Cookie', 'picarto_cookie', '')
-
-    video_save_type_list = ("FLV", "MKV", "TS", "MP4", "MP3音频", "M4A音频", "MP3", "M4A")
-    if video_save_type and video_save_type.upper() in video_save_type_list:
-        video_save_type = video_save_type.upper()
-    else:
-        video_save_type = "TS"
 
     check_path = video_save_path or default_path
     if utils.check_disk_capacity(check_path, show=first_run) < disk_space_limit:
