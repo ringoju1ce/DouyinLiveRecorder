@@ -15,7 +15,6 @@ class RecordingStatus:
         self.lock = threading.RLock()
         self.tasks = {}
         self.enabled = False
-        self.on_change = None
 
     def start(self):
         try:
@@ -88,13 +87,9 @@ class RecordingStatus:
                                    'started_at': datetime.datetime.now().astimezone().isoformat(),
                                    'output': output}
             self.write()
-            if self.on_change:
-                self.on_change()
         try:
             yield
         finally:
             with self.lock:
                 self.tasks.pop(task_id, None)
                 self.write()
-                if self.on_change:
-                    self.on_change()

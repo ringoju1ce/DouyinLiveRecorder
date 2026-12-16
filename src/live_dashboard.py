@@ -3,6 +3,7 @@ import datetime
 import os
 import re
 import threading
+import time
 
 
 def terminal_text(value):
@@ -14,31 +15,25 @@ class LiveDashboard:
         self.output = output
         self.snapshot = snapshot
         self.lock = threading.Lock()
-        self.changed = threading.Event()
         self.rooms = {}
 
     def update(self, index, name, state):
         with self.lock:
-            row = (name, state)
-            if self.rooms.get(index) != row:
-                self.rooms[index] = row
-                self.changed.set()
+            self.rooms[index] = (name, state)
 
     def remove(self, index):
         with self.lock:
-            if self.rooms.pop(index, None) is not None:
-                self.changed.set()
+            self.rooms.pop(index, None)
 
     def run(self):
         while True:
-            self.changed.clear()
             with self.lock:
                 rooms = dict(self.rooms)
             tasks = self.snapshot()
             recordings = [task for task in tasks if task['state'] == 'recording']
             conversions = [task for task in tasks if task['state'] == 'transcoding']
             now = datetime.datetime.now().astimezone()
-            lines = [f'直播录制器  {now:%H:%M:%S}',
+            lines = ['直播录制器',
                      f'监控 {len(rooms)}  |  录制 {len(recordings)}  |  转码 {len(conversions)}', '']
             active = {task['name']: task for task in recordings}
             for name, state in sorted(rooms.values(), key=lambda row: row[0] not in active):
@@ -53,7 +48,7 @@ class LiveDashboard:
                 lines.append('暂无监控任务')
             self.output.write('\033[2J\033[H' + '\n'.join(lines) + '\n')
             self.output.flush()
-            self.changed.wait(1 if tasks else 5)
+            time.sleep(5)
 
     @staticmethod
     def task_line(task, state, now):

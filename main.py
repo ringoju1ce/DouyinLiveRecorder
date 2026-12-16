@@ -96,7 +96,6 @@ signal.signal(signal.SIGTERM, signal_handler)
 
 recorder_log = logger.bind(recorder=True)
 dashboard = LiveDashboard(sys.stdout, status.snapshot)
-status.on_change = dashboard.changed.set
 
 
 def start_dashboard():
