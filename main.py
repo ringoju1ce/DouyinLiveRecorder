@@ -593,6 +593,23 @@ def select_source_url(link, stream_info):
 NO_LIVE_ROOM_SUFFIX = '（暂无直播间）'
 
 
+def read_recording_remark(url: str) -> str:
+    key = url_key(url)
+    with file_update_lock:
+        with open(url_config_file, encoding=text_encoding, errors='ignore') as file:
+            for line in file:
+                line = line.strip()
+                if not line or line.startswith('#'):
+                    continue
+                fields = re.split('[,，]', line, maxsplit=2)
+                index = 0 if fields[0] not in ('原画', '蓝光', '超清', '高清', '标清', '流畅') else 1
+                if index >= len(fields) or url_key(fields[index].strip()) != key:
+                    continue
+                remark = fields[index + 1].strip() if index + 1 < len(fields) else ''
+                return re.sub(r'^主播\s*[:：]\s*', '', remark)
+    return ''
+
+
 def sync_douyin_room_remark(url: str, anchor_name: str, no_live_room: bool) -> None:
     with file_update_lock:
         with open(url_config_file, 'r+', encoding=text_encoding) as file:
@@ -1126,15 +1143,9 @@ def start_record(url_data: tuple, count_variable: int, stop_event: threading.Eve
                     if stop_event.is_set():
                         return
 
-                    if anchor_name:
-                        if '主播:' in anchor_name:
-                            anchor_split: list = anchor_name.split('主播:')
-                            if len(anchor_split) > 1 and anchor_split[1].strip():
-                                anchor_name = anchor_split[1].strip()
-                            else:
-                                anchor_name = port_info.get("anchor_name", '')
-                    else:
-                        anchor_name = port_info.get("anchor_name", '')
+                    remark = read_recording_remark(record_url)
+                    anchor_name = remark.removesuffix(NO_LIVE_ROOM_SUFFIX).strip()
+                    anchor_name = anchor_name or port_info.get("anchor_name", '')
 
                     if port_info.get("anchor_name"):
                         anchor_name = clean_name(anchor_name.removesuffix(NO_LIVE_ROOM_SUFFIX))
@@ -1144,7 +1155,7 @@ def start_record(url_data: tuple, count_variable: int, stop_event: threading.Eve
                         if platform == '抖音直播':
                             no_live_room = bool(port_info.get("no_live_room"))
                             sync_douyin_room_remark(record_url, anchor_name, no_live_room)
-                        elif not url_data[-1] and run_once is False:
+                        elif not remark and run_once is False:
                             if new_record_url:
                                 need_update_line_list.append(
                                     f'{record_url}|{new_record_url},主播: {anchor_name.strip()}')
@@ -1827,7 +1838,7 @@ def telegram_recording_directory(entry):
         platform, detected_name = '抖音直播', None
     else:
         return None
-    name = clean_name(entry['name']) if entry['name'] != entry['url'] else detected_name
+    name = clean_name(entry['name'].removesuffix(NO_LIVE_ROOM_SUFFIX)) if entry['name'] != entry['url'] else detected_name
     if not name:
         return None
     return os.path.join(globals().get('video_save_path') or default_path, platform, name)
