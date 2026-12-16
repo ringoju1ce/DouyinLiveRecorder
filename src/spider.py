@@ -30,6 +30,7 @@ from .logger import script_path
 from .room import get_sec_user_id, get_unique_id, UnsupportedUrlError
 from .http_clients.async_http import async_req
 from .ab_sign import ab_sign
+from .live_dashboard import describe_check_error
 
 
 ssl_context = ssl.create_default_context()
@@ -143,7 +144,7 @@ async def get_douyin_web_stream_data(url: str, proxy_addr: OptionalStr = None, c
                     room_data['stream_url']['flv_pull_url'] = {**origin_flv, **flv_pull_url}
     except Exception as e:
         print(f"Error message: {e} Error line: {e.__traceback__.tb_lineno}")
-        room_data = {'anchor_name': ""}
+        room_data = {'anchor_name': "", 'error': describe_check_error(e)}
     return room_data
 
 
@@ -229,7 +230,7 @@ async def get_douyin_app_stream_data(url: str, proxy_addr: OptionalStr = None, c
                     room_data['stream_url']['flv_pull_url'] = {**origin_flv, **flv_pull_url}
     except Exception as e:
         print(f"Error message: {e} Error line: {e.__traceback__.tb_lineno}")
-        room_data = {'anchor_name': ""}
+        room_data = {'anchor_name': "", 'error': describe_check_error(e)}
     return room_data
 
 

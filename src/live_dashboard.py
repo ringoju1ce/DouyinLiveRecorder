@@ -11,6 +11,25 @@ def terminal_text(value):
     return re.sub(r'[\x00-\x1f\x7f-\x9f]', ' ', str(value))
 
 
+
+def describe_check_error(error):
+    """Return a concise, non-sensitive description for the status panel."""
+    message = str(error).lower()
+    if 'timeout' in message or 'timed out' in message or '超时' in message:
+        return '请求超时'
+    if 'risk control' in message or '风控' in message:
+        return '接口可能触发风控'
+    if 'connection' in message or 'network' in message or '网络' in message:
+        return '网络连接异常'
+    if 'api returned status code' in message:
+        match = re.search(r'api returned status code\s+(\d+)', message)
+        return f"接口返回错误码 {match.group(1)}" if match else '接口返回错误'
+    if 'room details' in message:
+        return '接口未返回直播间信息'
+    if 'json' in message or isinstance(error, (KeyError, ValueError)):
+        return '接口数据解析失败'
+    return f'程序异常（{type(error).__name__}）'
+
 def display_width(value):
     return sum(0 if unicodedata.combining(char) or unicodedata.category(char) in ('Cf', 'Mn', 'Me')
                else 2 if unicodedata.east_asian_width(char) in ('W', 'F') else 1

@@ -46,6 +46,9 @@ async def get_douyin_stream_url(json_data: dict, video_quality: str, proxy_addr:
         "is_live": False,
     }
 
+    if json_data.get('error'):
+        result['error'] = json_data['error']
+
     if json_data.get('no_live_room'):
         result['no_live_room'] = True
         return result

@@ -39,7 +39,7 @@ from src.process_utils import stop_recording_process
 from src.supported_urls import PLATFORM_HOSTS, OVERSEAS_PLATFORM_HOSTS
 from src.telegram_receiver import TelegramReceiver, url_key
 from src.monitor_registry import MonitorRegistry
-from src.live_dashboard import LiveDashboard, LogOutput
+from src.live_dashboard import LiveDashboard, LogOutput, describe_check_error
 from src.logger import disable_console_log
 from msg_push import (
     dingtalk, xizhi, tg_bot, send_email, bark, ntfy, pushplus
@@ -1180,7 +1180,7 @@ def start_record(url_data: tuple, count_variable: int, stop_event: threading.Eve
                             run_once = True
 
                     if not port_info.get("anchor_name"):
-                        dashboard.update(count_variable, f'序号{count_variable} {re.sub(r'^主播\s*[:：]\s*', '', anchor_name or record_url)}', '检查失败，等待重试')
+                        dashboard.update(count_variable, f'序号{count_variable} {re.sub(r'^主播\s*[:：]\s*', '', anchor_name or record_url)}', f"检查失败：{port_info.get('error', '未获取到主播信息')}，等待重试")
                         print(f'序号{count_variable} 网址内容获取失败,进行重试中...获取失败的地址是:{url_data}')
                         with max_request_lock:
                             error_count += 1
@@ -1687,7 +1687,7 @@ def start_record(url_data: tuple, count_variable: int, stop_event: threading.Eve
 
                 except Exception as e:
                     dashboard.update(count_variable, f'序号{count_variable} {re.sub(r'^主播\s*[:：]\s*', '', anchor_name or record_url)}',
-                                     '检查失败，等待重试')
+                                     f'检查失败：{describe_check_error(e)}，等待重试')
                     logger.error(f"错误信息: {e} 发生错误的行数: {e.__traceback__.tb_lineno}")
                     with max_request_lock:
                         error_count += 1
