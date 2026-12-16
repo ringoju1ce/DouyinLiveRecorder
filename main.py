@@ -39,6 +39,8 @@ from src.process_utils import stop_recording_process
 from src.supported_urls import PLATFORM_HOSTS, OVERSEAS_PLATFORM_HOSTS
 from src.telegram_receiver import TelegramReceiver, url_key
 from src.monitor_registry import MonitorRegistry
+from src.live_dashboard import LiveDashboard, LogOutput
+from src.logger import disable_console_log
 from msg_push import (
     dingtalk, xizhi, tg_bot, send_email, bark, ntfy, pushplus
 )
@@ -69,9 +71,7 @@ next_monitor_start = 0.0
 exit_recording = False
 need_update_line_list = []
 first_run = True
-start_display_time = datetime.datetime.now()
 global_proxy = False
-recording_time_list = {}
 script_path = os.path.split(os.path.realpath(sys.argv[0]))[0]
 config_file = f'{script_path}/config/config.ini'
 url_config_file = f'{script_path}/config/URL_config.ini'
@@ -83,7 +83,6 @@ default_path = f'{script_path}/downloads'
 os.makedirs(default_path, exist_ok=True)
 file_update_lock = threading.Lock()
 os_type = os.name
-clear_command = "cls" if os_type == 'nt' else "clear"
 color_obj = utils.Color()
 os.environ['PATH'] = ffmpeg_path + os.pathsep + current_env_path
 
@@ -95,51 +94,16 @@ def signal_handler(_signal, _frame):
 signal.signal(signal.SIGTERM, signal_handler)
 
 
-def display_info() -> None:
-    global start_display_time
-    time.sleep(5)
-    while True:
-        try:
-            sys.stdout.flush()
-            time.sleep(5)
-            if Path(sys.executable).name != 'pythonw.exe':
-                os.system(clear_command)
-            print(f"\r共监测{monitor_registry.count}个直播中", end=" | ")
-            print(f"同一时间访问网络的线程数: {max_request}", end=" | ")
-            print(f"是否开启代理录制: {'是' if use_proxy else '否'}", end=" | ")
-            if split_video_by_time:
-                print(f"录制分段开启: {split_time}秒", end=" | ")
-            else:
-                print("录制分段开启: 否", end=" | ")
-            if create_time_file:
-                print("是否生成时间文件: 是", end=" | ")
-            print(f"录制视频质量为: {video_record_quality}", end=" | ")
-            print(f"录制视频格式为: {video_save_type}", end=" | ")
-            print(f"目前瞬时错误数为: {error_count}", end=" | ")
-            now = time.strftime("%H:%M:%S", time.localtime())
-            print(f"当前时间: {now}")
+recorder_log = logger.bind(recorder=True)
+dashboard = LiveDashboard(sys.stdout, status.snapshot)
+status.on_change = dashboard.changed.set
 
-            if len(recording) == 0:
-                time.sleep(5)
-                if monitor_registry.count == 0:
-                    print("\r没有正在监测和录制的直播")
-                else:
-                    print(f"\r没有正在录制的直播 循环监测间隔时间：{delay_default}秒")
-            else:
-                now_time = datetime.datetime.now()
-                print("x" * 60)
-                no_repeat_recording = list(set(recording))
-                print(f"正在录制{len(no_repeat_recording)}个直播: ")
-                for recording_live in no_repeat_recording:
-                    rt, qa = recording_time_list[recording_live]
-                    have_record_time = now_time - rt
-                    print(f"{recording_live}[{qa}] 正在录制中 {str(have_record_time).split('.')[0]}")
 
-                # print('\n本软件已运行：'+str(now_time - start_display_time).split('.')[0])
-                print("x" * 60)
-                start_display_time = now_time
-        except Exception as e:
-            logger.error(f"错误信息: {e} 发生错误的行数: {e.__traceback__.tb_lineno}")
+def start_dashboard():
+    disable_console_log()
+    sys.stdout = LogOutput(sys.stdout, recorder_log.info)
+    sys.stderr = LogOutput(sys.stderr, recorder_log.error)
+    threading.Thread(target=dashboard.run, daemon=True, name='dashboard').start()
 
 
 def update_file(file_path: str, old_str: str, new_str: str, start_str: str = None) -> str | None:
@@ -225,40 +189,63 @@ def segment_video(converts_file_path: str, segment_save_file_path: str, segment_
             logger.error(f'An unknown error occurred: {e}')
 
 
+def ffmpeg_diagnostic(text: str) -> str:
+    return re.sub(r'https?://[^\s]+', '[直播源 URL]', text.strip())
+
+
 def converts_mp4(converts_file_path: str, is_original_delete: bool = True) -> None:
-    with status.task('transcoding', os.path.basename(converts_file_path), converts_file_path.rsplit('.', maxsplit=1)[0] + '.mp4'):
+    target = converts_file_path.rsplit('.', maxsplit=1)[0] + '.mp4'
+    started = time.monotonic()
+    temporary = None
+    with status.task('transcoding', os.path.basename(converts_file_path), target):
         try:
-            if os.path.exists(converts_file_path) and os.path.getsize(converts_file_path) > 0:
-                if converts_to_h264:
-                    color_obj.print_colored("正在转码为MP4格式并重新编码为h264\n", color_obj.YELLOW)
-                    ffmpeg_command = [
-                        "ffmpeg", "-i", converts_file_path,
-                        "-c:v", "libx264",
-                        "-preset", "veryfast",
-                        "-crf", "23",
-                        "-vf", "format=yuv420p",
-                        "-c:a", "copy",
-                        "-f", "mp4", converts_file_path.rsplit('.', maxsplit=1)[0] + ".mp4",
-                    ]
-                else:
-                    color_obj.print_colored("正在转码为MP4格式\n", color_obj.YELLOW)
-                    ffmpeg_command = [
-                        "ffmpeg", "-i", converts_file_path,
-                        "-c:v", "copy",
-                        "-c:a", "copy",
-                        "-f", "mp4", converts_file_path.rsplit('.', maxsplit=1)[0] + ".mp4",
-                    ]
-                _output = subprocess.check_output(
-                    ffmpeg_command, stderr=subprocess.STDOUT, startupinfo=get_startup_info(os_type)
-                )
-                if is_original_delete:
-                    time.sleep(1)
-                    if os.path.exists(converts_file_path):
-                        os.remove(converts_file_path)
-        except subprocess.CalledProcessError as e:
-            logger.error(f'Error occurred during conversion: {e}')
-        except Exception as e:
-            logger.error(f'An unknown error occurred: {e}')
+            if not os.path.isfile(converts_file_path) or os.path.getsize(converts_file_path) == 0:
+                recorder_log.warning("跳过转码，源文件不存在或为空 | {}", converts_file_path)
+                return
+            if os.path.exists(target):
+                recorder_log.warning("跳过转码，目标文件已存在 | {} -> {}", converts_file_path, target)
+                return
+            temporary = os.path.join(os.path.dirname(target), f'.remux-{uuid.uuid4().hex}.mp4')
+            recorder_log.info("开始转码 | {} -> {}", converts_file_path, target)
+            command = ["ffmpeg", "-nostdin", "-n", "-hide_banner", "-loglevel", "warning",
+                       "-nostats", "-i", converts_file_path]
+            if converts_to_h264:
+                command.extend(["-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+                                "-vf", "format=yuv420p"])
+            else:
+                command.extend(["-c:v", "copy"])
+            command.extend(["-c:a", "copy", "-f", "mp4", temporary])
+            result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                    text=True, errors="replace", startupinfo=get_startup_info(os_type))
+            details = ffmpeg_diagnostic("\n".join(result.stdout.splitlines()[-12:]))
+            if result.returncode:
+                recorder_log.error("转码失败 | {} -> {} | 返回码 {} | {}",
+                                   converts_file_path, target, result.returncode, details)
+                return
+            if not os.path.isfile(temporary) or os.path.getsize(temporary) == 0:
+                recorder_log.error("转码未生成有效输出 | {} -> {} | {}", converts_file_path, target, details)
+                return
+            os.link(temporary, target)
+            if details:
+                recorder_log.warning("转码告警 | {} | {}", target, details)
+            recorder_log.info("转码完成 | {} -> {} | 耗时 {:.1f} 秒",
+                              converts_file_path, target, time.monotonic() - started)
+            if is_original_delete:
+                try:
+                    os.remove(converts_file_path)
+                    recorder_log.info("转码后删除源文件 | {}", converts_file_path)
+                except OSError as error:
+                    recorder_log.warning("转码后未能删除源文件 | {} | {}", converts_file_path, error)
+            else:
+                recorder_log.info("转码后保留源文件 | {}", converts_file_path)
+        except Exception:
+            recorder_log.exception("转码异常 | {} -> {}", converts_file_path, target)
+        finally:
+            if temporary:
+                try:
+                    Path(temporary).unlink(missing_ok=True)
+                except OSError as error:
+                    recorder_log.warning("未能清理转码临时文件 | {} | {}", temporary, error)
 
 
 def converts_m4a(converts_file_path: str, is_original_delete: bool = True) -> None:
@@ -434,6 +421,7 @@ def direct_download_stream(source_url: str, save_path: str, record_name: str, li
                 logger.error(f"FLV下载错误: {e}")
                 enqueue(failed)
 
+    recorder_log.info("开始录制 | {} | {}", record_name, save_path)
     with status.task('recording', record_name, save_path):
         reader = threading.Thread(target=read_stream, daemon=True)
         try:
@@ -479,8 +467,15 @@ def finalize_recording(record_name: str, save_file_path: str, save_type: str,
                           if re.fullmatch(pattern, path)]
         else:
             file_paths = [save_file_path]
+        if not file_paths:
+            recorder_log.warning("跳过转码，未找到录制分段 | {}", save_file_path)
         for path in file_paths:
+            recorder_log.info("安排转码 | {}", path)
             threading.Thread(target=converts_mp4, args=(path, delete_origin_file)).start()
+
+    else:
+        recorder_log.debug("未安排 MP4 转码 | {} | 自动转码={} | 格式={}",
+                           save_file_path, converts_to_mp4, save_type)
 
     if script_command:
         logger.debug("开始执行脚本命令!")
@@ -498,9 +493,21 @@ def finalize_recording(record_name: str, save_file_path: str, save_type: str,
 def check_subprocess(record_name: str, record_url: str, ffmpeg_command: list, save_type: str,
                      script_command: str | None = None, stop_event: threading.Event | None = None) -> bool:
     save_file_path = ffmpeg_command[-1]
+    command = [ffmpeg_command[0], "-hide_banner", "-nostats", *ffmpeg_command[1:]]
     process = subprocess.Popen(
-        ffmpeg_command, stdin=subprocess.PIPE, stderr=subprocess.STDOUT, startupinfo=get_startup_info(os_type)
+        command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        startupinfo=get_startup_info(os_type)
     )
+
+    def read_ffmpeg_output():
+        with process.stdout as output:
+            for line in output:
+                message = ffmpeg_diagnostic(line.decode('utf-8', errors='replace'))
+                if message:
+                    recorder_log.warning("FFmpeg 录制 | {} | {}", save_file_path, message)
+
+    threading.Thread(target=read_ffmpeg_output, daemon=True, name='recording-ffmpeg-output').start()
+    recorder_log.info("开始录制 | {} | {}", record_name, save_file_path)
 
     subs_file_path = save_file_path.rsplit('.', maxsplit=1)[0]
     subs_thread_name = f'subs_{Path(subs_file_path).name}'
@@ -528,6 +535,8 @@ def check_subprocess(record_name: str, record_url: str, ffmpeg_command: list, sa
     if process.stdin and not process.stdin.closed:
         process.stdin.close()
     return_code = process.returncode
+    recorder_log.info("录制结束 | {} | {} | 返回码 {} | 主动停止={}",
+                      record_name, save_file_path, return_code, stopped)
     stop_time = time.strftime('%Y-%m-%d %H:%M:%S')
     if return_code == 0 or (stopped and stop_completed):
         finalize_recording(record_name, save_file_path, save_type, script_command, split_video_by_time)
@@ -1164,16 +1173,17 @@ def start_record(url_data: tuple, count_variable: int, stop_event: threading.Eve
                             run_once = True
 
                     if not port_info.get("anchor_name"):
+                        dashboard.update(count_variable, f'序号{count_variable} {anchor_name or record_url}', '检查失败，等待重试')
                         print(f'序号{count_variable} 网址内容获取失败,进行重试中...获取失败的地址是:{url_data}')
                         with max_request_lock:
                             error_count += 1
                             error_window.append(1)
                     elif port_info.get("no_live_room"):
-                        print(f"\r{record_name} 暂无直播间，继续监控... ")
+                        dashboard.update(count_variable, record_name, "暂无直播间")
                     else:
                         push_at = datetime.datetime.today().strftime('%Y-%m-%d %H:%M:%S')
                         if port_info['is_live'] is False:
-                            print(f"\r{record_name} 等待直播... ")
+                            dashboard.update(count_variable, record_name, "等待直播")
 
                             if start_pushed:
                                 if over_show_push:
@@ -1191,8 +1201,7 @@ def start_record(url_data: tuple, count_variable: int, stop_event: threading.Eve
                                 start_pushed = False
 
                         else:
-                            content = f"\r{record_name} 正在直播中..."
-                            print(content)
+                            dashboard.update(count_variable, record_name, "直播中")
 
                             if live_status_push and not start_pushed:
                                 if begin_show_push:
@@ -1275,7 +1284,7 @@ def start_record(url_data: tuple, count_variable: int, stop_event: threading.Eve
                                     'ffmpeg', "-y",
                                     "-v", "verbose",
                                     "-rw_timeout", rw_timeout,
-                                    "-loglevel", "error",
+                                    "-loglevel", "warning",
                                     "-hide_banner",
                                     "-user_agent", user_agent,
                                     "-protocol_whitelist", "rtmp,crypto,file,http,https,tcp,tls,udp,rtp,httpproxy",
@@ -1302,16 +1311,14 @@ def start_record(url_data: tuple, count_variable: int, stop_event: threading.Eve
                                     ffmpeg_command.insert(2, proxy_address)
 
                                 recording.add(record_name)
-                                start_record_time = datetime.datetime.now()
-                                recording_time_list[record_name] = [start_record_time, record_quality_zh]
                                 rec_info = f"\r{anchor_name} 准备开始录制视频: {full_path}"
                                 if show_url:
                                     re_plat = ('WinkTV', 'PandaTV', 'ShowRoom', 'CHZZK', 'Youtube')
                                     if platform in re_plat:
-                                        logger.info(
+                                        logger.bind(play_url=True).info(
                                             f"{platform} | {anchor_name} | 直播源地址: {port_info.get('m3u8_url')}")
                                     else:
-                                        logger.info(
+                                        logger.bind(play_url=True).info(
                                             f"{platform} | {anchor_name} | 直播源地址: {real_url}")
 
                                 only_flv_record = False
@@ -1423,13 +1430,13 @@ def start_record(url_data: tuple, count_variable: int, stop_event: threading.Eve
                                         flv_url = port_info.get('flv_url')
                                         if flv_url:
                                             recording.add(record_name)
-                                            start_record_time = datetime.datetime.now()
-                                            recording_time_list[record_name] = [start_record_time, record_quality_zh]
 
                                             download_success = direct_download_stream(
                                                 flv_url, save_file_path, record_name, record_url, platform, stop_event
                                             )
 
+                                            recorder_log.info("录制结束 | {} | {} | 成功={}",
+                                                              record_name, save_file_path, download_success)
                                             if download_success:
                                                 record_finished = True
                                                 if os.path.exists(save_file_path) and os.path.getsize(save_file_path) > 0:
@@ -1672,6 +1679,8 @@ def start_record(url_data: tuple, count_variable: int, stop_event: threading.Eve
                                 count_time = time.time()
 
                 except Exception as e:
+                    dashboard.update(count_variable, f'序号{count_variable} {anchor_name or record_url}',
+                                     '检查失败，等待重试')
                     logger.error(f"错误信息: {e} 发生错误的行数: {e.__traceback__.tb_lineno}")
                     with max_request_lock:
                         error_count += 1
@@ -1700,14 +1709,7 @@ def start_record(url_data: tuple, count_variable: int, stop_event: threading.Eve
                 if no_live_room:
                     x = 30 * 60
 
-                # 这里是正常循环
-                while x and not stop_event.is_set():
-                    x = x - 1
-                    if loop_time:
-                        print(f'\r{anchor_name}循环等待{x}秒 ', end="")
-                    stop_event.wait(1)
-                if loop_time:
-                    print('\r检测直播间中...', end="")
+                stop_event.wait(x)
         except Exception as e:
             logger.error(f"错误信息: {e} 发生错误的行数: {e.__traceback__.tb_lineno}")
             with max_request_lock:
@@ -1873,6 +1875,8 @@ except URLError:
 except Exception as err:
     print("An unexpected error occurred:", err)
 
+start_dashboard()
+
 while True:
 
     telegram_enabled = options.get(read_config_value(config, '推送配置', '开启tg接收直播链接(是/否)', '否'), False)
@@ -1916,7 +1920,6 @@ while True:
     semaphore = threading.Semaphore(max_request)
     delay_default = int(read_config_value(config, '录制设置', '循环时间(秒)', 120))
     local_delay_default = int(read_config_value(config, '录制设置', '排队读取网址时间(秒)', 0))
-    loop_time = options.get(read_config_value(config, '录制设置', '是否显示循环秒数', "否"), False)
     show_url = options.get(read_config_value(config, '录制设置', '是否显示直播源地址', "否"), False)
     split_video_by_time = options.get(read_config_value(config, '录制设置', '分段录制是否开启', "否"), False)
     enable_https_recording = options.get(read_config_value(config, '录制设置', '是否强制启用https录制', "否"), False)
@@ -2160,9 +2163,11 @@ while True:
 
             def run_monitor(stop_event, entry=url_tuple):
                 index = next(monitor_indices)
+                dashboard.update(index, f'序号{index} {entry[2] or entry[1]}', '检查中')
                 try:
                     start_record(entry, index, stop_event)
                 finally:
+                    dashboard.remove(index)
                     prefix = f'序号{index} '
                     for name in recording.copy():
                         if name.startswith(prefix):
@@ -2178,8 +2183,6 @@ while True:
         logger.error(f"错误信息: {err} 发生错误的行数: {err.__traceback__.tb_lineno}")
 
     if first_run:
-        t = threading.Thread(target=display_info, args=(), daemon=True)
-        t.start()
         t2 = threading.Thread(target=adjust_max_request, args=(), daemon=True)
         t2.start()
         first_run = False
