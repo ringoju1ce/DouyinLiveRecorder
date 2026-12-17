@@ -204,7 +204,7 @@ def converts_mp4(converts_file_path: str, is_original_delete: bool = True) -> No
             if os.path.exists(target):
                 recorder_log.warning("跳过转码，目标文件已存在 | {} -> {}", converts_file_path, target)
                 return
-            temporary = os.path.join(os.path.dirname(target), f'.remux-{uuid.uuid4().hex}.mp4')
+            temporary = os.path.join(os.path.dirname(target), f'.remux-{uuid.uuid4().hex}.tmp')
             recorder_log.info("开始转码 | {} -> {}", converts_file_path, target)
             command = ["ffmpeg", "-nostdin", "-n", "-hide_banner", "-loglevel", "warning",
                        "-nostats", "-i", converts_file_path]
@@ -223,6 +223,17 @@ def converts_mp4(converts_file_path: str, is_original_delete: bool = True) -> No
                 return
             if not os.path.isfile(temporary) or os.path.getsize(temporary) == 0:
                 recorder_log.error("转码未生成有效输出 | {} -> {} | {}", converts_file_path, target, details)
+                return
+            probe = subprocess.run(
+                ["ffprobe", "-v", "error", "-select_streams", "v:0",
+                 "-show_entries", "stream=codec_type", "-of", "csv=p=0", temporary],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace",
+                startupinfo=get_startup_info(os_type),
+            )
+            if probe.returncode or 'video' not in probe.stdout.splitlines():
+                recorder_log.error("转码结果校验失败，保留源文件 | {} -> {} | {}",
+                                   converts_file_path, target,
+                                   ffmpeg_diagnostic(probe.stderr) or "未找到视频轨道")
                 return
             os.link(temporary, target)
             if details:
