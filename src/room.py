@@ -148,3 +148,29 @@ if __name__ == '__main__':
     _room_id, sec_uid = get_sec_user_id(room_url)
     web_rid = get_live_room_id(_room_id, sec_uid)
     print("return web_rid:", web_rid)
+
+
+async def resolve_douyin_short_url(url: str, proxy_addr: str | None = None) -> str | None:
+    """Resolve a Douyin share link to a user profile or stable web room URL."""
+    async with httpx.AsyncClient(proxy=utils.handle_proxy_addr(proxy_addr), timeout=15,
+                                 follow_redirects=True) as client:
+        response = await client.get(url, headers=HEADERS)
+        response.raise_for_status()
+        target = response.url
+    host = (target.host or '').lower()
+    path = target.path
+    if host in ('www.iesdouyin.com', 'www.douyin.com') and re.fullmatch(
+            r'/(?:share/user|user)/[\w-]+/?', path):
+        uid = path.rstrip('/').rsplit('/', 1)[-1]
+        return f'https://www.douyin.com/user/{uid}'
+    if host == 'webcast.amemv.com' and '/reflow/' in path:
+        room_id = path.rstrip('/').rsplit('/', 1)[-1]
+        uid = urllib.parse.parse_qs(target.query.decode()).get('sec_user_id', [''])[0]
+        if not room_id.isdigit() or not re.fullmatch(r'[\w-]+', uid):
+            return None
+        web_rid = await get_live_room_id(room_id, uid, proxy_addr=proxy_addr)
+        if web_rid and re.fullmatch(r'[\w-]+', str(web_rid)):
+            return f'https://live.douyin.com/{web_rid}'
+    if host == 'live.douyin.com' and re.fullmatch(r'/[\w-]+/?', path):
+        return f'https://live.douyin.com/{path.strip("/")}'
+    return None

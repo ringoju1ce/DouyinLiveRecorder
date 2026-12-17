@@ -37,7 +37,7 @@ from src import utils
 from src.recording_status import RecordingStatus
 from src.process_utils import stop_recording_process
 from src.supported_urls import PLATFORM_HOSTS, OVERSEAS_PLATFORM_HOSTS
-from src.telegram_receiver import TelegramReceiver, url_key
+from src.telegram_receiver import TelegramReceiver, url_key, normalize_douyin_url
 from src.monitor_registry import MonitorRegistry
 from src.live_dashboard import LiveDashboard, LogOutput, describe_check_error
 from src.logger import disable_console_log
@@ -1893,6 +1893,32 @@ except URLError:
 except Exception as err:
     print("An unexpected error occurred:", err)
 
+normalized_short_links = set()
+
+
+def normalize_short_links():
+    with file_update_lock:
+        with open(url_config_file, encoding=text_encoding, errors='ignore') as file:
+            lines = file.readlines()
+    replacements = {}
+    for line in lines:
+        match = re.search(r'https?://v\.douyin\.com/[^,，\s]+', line, re.I)
+        if match and match.group() not in normalized_short_links:
+            original = match.group()
+            normalized_short_links.add(original)
+            replacements[original] = normalize_douyin_url(original)
+    with file_update_lock:
+        with open(url_config_file, 'r+', encoding=text_encoding, errors='ignore', newline='') as file:
+            current = file.read()
+            updated = current
+            for original, replacement in replacements.items():
+                updated = updated.replace(original, replacement)
+            if updated != current:
+                file.seek(0)
+                file.write(updated)
+                file.truncate()
+
+
 start_dashboard()
 
 while True:
@@ -1900,6 +1926,9 @@ while True:
     telegram_enabled = options.get(read_config_value(config, '推送配置', '开启tg接收直播链接(是/否)', '否'), False)
     telegram_token = read_config_value(config, '推送配置', 'tgapi令牌', '').strip()
     telegram_chat = read_config_value(config, '推送配置', 'tg聊天id(个人或者群组id)', '').strip()
+    normalize_douyin_short_links = options.get(
+        read_config_value(config, '录制设置', '是否转换抖音短链接', '否'), False)
+    telegram_receiver.set_normalize_short_links(normalize_douyin_short_links)
     telegram_receiver.configure(telegram_enabled, telegram_token, telegram_chat)
 
     try:
@@ -2066,6 +2095,8 @@ while True:
 
     pending_monitor_start = False
     try:
+        if normalize_douyin_short_links:
+            normalize_short_links()
         url_tuples_list = []
         line_list, url_line_list = [[] for _ in range(2)]
         with (open(url_config_file, "r", encoding=text_encoding, errors='ignore') as file):

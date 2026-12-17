@@ -54,8 +54,22 @@ def url_key(url):
     return urllib.parse.urlunsplit(('', host, parsed.path, query, ''))
 
 
-def append_urls(path, lock, urls):
+def normalize_douyin_url(url):
+    if not re.match(r'^https?://v\.douyin\.com/', url, re.I):
+        return url
+    try:
+        import asyncio
+        from .room import resolve_douyin_short_url
+        return asyncio.run(resolve_douyin_short_url(url)) or url
+    except Exception:
+        logging.warning('抖音短链接解析失败，保留原链接')
+        return url
+
+
+def append_urls(path, lock, urls, normalize_short_links=False):
     """Append supported links without disturbing existing content or disabled entries."""
+    if normalize_short_links:
+        urls = [normalize_douyin_url(url) for url in urls]
     added, existing, unsupported = [], [], []
     with lock:
         os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
@@ -94,6 +108,7 @@ class TelegramReceiver:
         self.status_snapshot = status_snapshot
         self.lock = threading.Lock()
         self.settings = (False, '', '')
+        self.normalize_short_links = False
         self.started = False
         self.menu = TelegramMenu(path, file_lock, lambda *args, **kwargs: self._request(*args, **kwargs),
                                  supported_url, url_key, recording_directory)
@@ -107,6 +122,10 @@ class TelegramReceiver:
             if enabled and not self.started:
                 self.started = True
                 threading.Thread(target=self._run, daemon=True, name='telegram-receiver').start()
+
+    def set_normalize_short_links(self, enabled):
+        with self.lock:
+            self.normalize_short_links = enabled
 
     def _current(self):
         with self.lock:
@@ -168,7 +187,10 @@ class TelegramReceiver:
             if message.get('text'):
                 self.menu.rename(message['text'], token, chat_id)
             return
-        added, existing, unsupported = append_urls(self.path, self.file_lock, urls)
+        with self.lock:
+            normalize_short_links = self.normalize_short_links
+        added, existing, unsupported = append_urls(
+            self.path, self.file_lock, urls, normalize_short_links)
         parts = []
         if added:
             parts.append('已添加直播链接：\n' + '\n'.join(added))
