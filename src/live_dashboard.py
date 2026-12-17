@@ -41,6 +41,35 @@ def align_name(name, width):
     return name + ' ' * (width - display_width(name) + 2)
 
 
+def monitor_columns(name):
+    match = re.match(r'^(序号\d+)\s+(.*)$', terminal_text(name))
+    return match.groups() if match else ('', terminal_text(name))
+
+
+def format_monitor_rows(rooms, recordings, now):
+    active = {task['name']: task for task in recordings}
+    rows = []
+    for name, state in sorted(rooms.values(), key=lambda row: row[0] not in active):
+        task = active.pop(name, None)
+        rows.append((name, '录制中' if task else state, task))
+    rows.extend((task['name'], '录制中', task) for task in active.values())
+    fields = [(monitor_columns(name), state, task) for name, state, task in rows]
+    index_width = max((display_width(parts[0]) for parts, _, _ in fields), default=0)
+    name_width = max((display_width(parts[1]) for parts, _, _ in fields), default=0)
+    state_width = max((display_width(state) for _, state, _ in fields), default=0)
+    lines = []
+    for (index, name), state, task in fields:
+        line = align_name(index, index_width) + align_name(name, name_width) + state
+        if task:
+            started = datetime.datetime.fromisoformat(task['started_at'])
+            elapsed = max(0, int((now - started).total_seconds()))
+            line = (align_name(index, index_width) + align_name(name, name_width)
+                    + align_name(state, state_width) + str(datetime.timedelta(seconds=elapsed))
+                    + '  ' + terminal_text(os.path.basename(task['output'])))
+        lines.append(line)
+    return lines
+
+
 class LiveDashboard:
     def __init__(self, output, snapshot):
         self.output = output
@@ -66,13 +95,7 @@ class LiveDashboard:
             now = datetime.datetime.now().astimezone()
             lines = ['直播录制器',
                      f'监控 {len(rooms)}  |  录制 {len(recordings)}  |  转码 {len(conversions)}', '']
-            name_width = max((display_width(terminal_text(name)) for name, _ in rooms.values()), default=0)
-            active = {task['name']: task for task in recordings}
-            for name, state in sorted(rooms.values(), key=lambda row: row[0] not in active):
-                task = active.pop(name, None)
-                lines.append(self.task_line(task, '录制中', now, name_width) if task else
-                             f'{align_name(name, name_width)}{state}')
-            lines.extend(self.task_line(task, '录制中', now, name_width) for task in active.values())
+            lines.extend(format_monitor_rows(rooms, recordings, now))
             if conversions:
                 lines.extend(('', '正在转码'))
                 lines.extend(self.task_line(task, '转码中', now) for task in conversions)
