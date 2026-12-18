@@ -533,7 +533,8 @@ def check_subprocess(record_name: str, record_url: str, ffmpeg_command: list, sa
     with status.task('recording', record_name, save_file_path):
         while process.poll() is None:
             if (stop_event and stop_event.is_set()) or exit_recording:
-                color_obj.print_colored(f"[{record_name}]停止监控，正在结束录制", color_obj.YELLOW)
+                reason = "磁盘空间不足" if exit_recording else "停止监控"
+                color_obj.print_colored(f"[{record_name}]{reason}，正在结束录制", color_obj.YELLOW)
                 stopped = True
                 stop_completed = stop_recording_process(process)
                 break
@@ -555,7 +556,7 @@ def check_subprocess(record_name: str, record_url: str, ffmpeg_command: list, sa
         color_obj.print_colored(f"\n{record_name} {stop_time} 直播录制出错,返回码: {return_code}\n", color_obj.RED)
 
     recording.discard(record_name)
-    return stopped or bool(stop_event and stop_event.is_set())
+    return bool(stop_event and stop_event.is_set())
 
 
 def clean_name(input_text):
@@ -1238,6 +1239,11 @@ def start_record(url_data: tuple, count_variable: int, stop_event: threading.Eve
 
                             if disable_record:
                                 time.sleep(push_check_seconds)
+                                continue
+
+                            if exit_recording:
+                                dashboard.update(count_variable, record_name, "磁盘空间不足，暂停录制")
+                                stop_event.wait(5)
                                 continue
 
                             real_url = select_source_url(record_url, port_info)
@@ -2080,12 +2086,13 @@ while True:
     picarto_cookie = read_config_value(config, 'Cookie', 'picarto_cookie', '')
 
     check_path = video_save_path or default_path
-    if utils.check_disk_capacity(check_path, show=first_run) < disk_space_limit:
-        exit_recording = True
-        if not recording:
-            logger.warning(f"Disk space remaining is below {disk_space_limit} GB. "
-                           f"Exiting program due to the disk space limit being reached.")
-            sys.exit(-1)
+    free_gb = utils.check_disk_capacity(check_path, show=first_run)
+    low_space = free_gb < disk_space_limit
+    if low_space != exit_recording:
+        exit_recording = low_space
+        recorder_log.warning("{} | {} 剩余 {:.2f} GB，阈值 {} GB",
+                             "磁盘空间不足，暂停录制" if low_space else "磁盘空间恢复，允许录制",
+                             check_path, free_gb, disk_space_limit)
 
 
     def contains_url(string: str) -> bool:

@@ -148,7 +148,9 @@ def remove_duplicate_lines(file_path: str | Path) -> None:
 
 def check_disk_capacity(file_path: str | Path, show: bool = False) -> float:
     absolute_path = os.path.abspath(file_path)
-    directory = os.path.dirname(absolute_path)
+    directory = absolute_path
+    while not os.path.exists(directory):
+        directory = os.path.dirname(directory)
     disk_usage = shutil.disk_usage(directory)
     disk_root = Path(directory).anchor
     free_space_gb = disk_usage.free / (1024 ** 3)
