@@ -2099,86 +2099,88 @@ while True:
             normalize_short_links()
         url_tuples_list = []
         line_list, url_line_list = [[] for _ in range(2)]
-        with (open(url_config_file, "r", encoding=text_encoding, errors='ignore') as file):
-            for origin_line in file:
-                if origin_line in line_list:
-                    delete_line(url_config_file, origin_line)
-                line_list.append(origin_line)
-                line = origin_line.strip()
-                if len(line) < 18 and not contains_url(line):
-                    continue
+        with file_update_lock:
+            with open(url_config_file, "r", encoding=text_encoding, errors='ignore') as file:
+                config_lines = file.readlines()
+        for origin_line in config_lines:
+            if origin_line in line_list:
+                delete_line(url_config_file, origin_line)
+            line_list.append(origin_line)
+            line = origin_line.strip()
+            if len(line) < 18 and not contains_url(line):
+                continue
 
-                line_spilt = line.split('主播: ')
-                if len(line_spilt) > 2:
-                    line = update_file(url_config_file, line, f'{line_spilt[0]}主播: {line_spilt[-1]}')
+            line_spilt = line.split('主播: ')
+            if len(line_spilt) > 2:
+                line = update_file(url_config_file, line, f'{line_spilt[0]}主播: {line_spilt[-1]}')
 
-                is_comment_line = line.startswith("#")
-                if is_comment_line:
-                    line = line.lstrip('#')
+            is_comment_line = line.startswith("#")
+            if is_comment_line:
+                line = line.lstrip('#')
 
-                if re.search('[,，]', line):
-                    split_line = re.split('[,，]', line)
+            if re.search('[,，]', line):
+                split_line = re.split('[,，]', line)
+            else:
+                split_line = [line, '']
+
+            if len(split_line) == 1:
+                url = split_line[0]
+                quality, name = [video_record_quality, '']
+            elif len(split_line) == 2:
+                if contains_url(split_line[0]):
+                    quality = video_record_quality
+                    url, name = split_line
                 else:
-                    split_line = [line, '']
+                    quality, url = split_line
+                    name = ''
+            else:
+                quality, url, name = split_line
 
-                if len(split_line) == 1:
-                    url = split_line[0]
-                    quality, name = [video_record_quality, '']
-                elif len(split_line) == 2:
-                    if contains_url(split_line[0]):
-                        quality = video_record_quality
-                        url, name = split_line
-                    else:
-                        quality, url = split_line
-                        name = ''
-                else:
-                    quality, url, name = split_line
+            if quality not in ("原画", "蓝光", "超清", "高清", "标清", "流畅"):
+                quality = '原画'
 
-                if quality not in ("原画", "蓝光", "超清", "高清", "标清", "流畅"):
-                    quality = '原画'
+            if url not in url_line_list:
+                url_line_list.append(url)
+            else:
+                delete_line(url_config_file, origin_line)
 
-                if url not in url_line_list:
-                    url_line_list.append(url)
-                else:
-                    delete_line(url_config_file, origin_line)
+            url = 'https://' + url if '://' not in url else url
+            url_host = url.split('/')[2]
 
-                url = 'https://' + url if '://' not in url else url
-                url_host = url.split('/')[2]
+            clean_url_host_list = (
+                "live.douyin.com",
+                "live.bilibili.com",
+                "www.huajiao.com",
+                "www.zhihu.com",
+                "www.huya.com",
+                "chzzk.naver.com",
+                "www.liveme.com",
+                "www.haixiutv.com",
+                "v.6.cn",
+                "m.6.cn",
+                'www.lehaitv.com'
+            )
 
-                clean_url_host_list = (
-                    "live.douyin.com",
-                    "live.bilibili.com",
-                    "www.huajiao.com",
-                    "www.zhihu.com",
-                    "www.huya.com",
-                    "chzzk.naver.com",
-                    "www.liveme.com",
-                    "www.haixiutv.com",
-                    "v.6.cn",
-                    "m.6.cn",
-                    'www.lehaitv.com'
-                )
+            if 'live.shopee.' in url_host or '.shp.ee' in url_host:
+                url_host = 'live.shopee.' if 'live.shopee.' in url_host else '.shp.ee'
 
-                if 'live.shopee.' in url_host or '.shp.ee' in url_host:
-                    url_host = 'live.shopee.' if 'live.shopee.' in url_host else '.shp.ee'
+            if url_host in PLATFORM_HOSTS or any(ext in url for ext in (".flv", ".m3u8")):
+                if url_host in clean_url_host_list:
+                    url = update_file(url_config_file, old_str=url, new_str=url.split('?')[0])
 
-                if url_host in PLATFORM_HOSTS or any(ext in url for ext in (".flv", ".m3u8")):
-                    if url_host in clean_url_host_list:
-                        url = update_file(url_config_file, old_str=url, new_str=url.split('?')[0])
+                if 'xiaohongshu' in url:
+                    host_id = re.search('&host_id=(.*?)(?=&|$)', url)
+                    if host_id:
+                        new_url = url.split('?')[0] + f'?host_id={host_id.group(1)}'
+                        url = update_file(url_config_file, old_str=url, new_str=new_url)
 
-                    if 'xiaohongshu' in url:
-                        host_id = re.search('&host_id=(.*?)(?=&|$)', url)
-                        if host_id:
-                            new_url = url.split('?')[0] + f'?host_id={host_id.group(1)}'
-                            url = update_file(url_config_file, old_str=url, new_str=new_url)
-
-                    if not is_comment_line:
-                        new_line = (quality, url, name)
-                        url_tuples_list.append(new_line)
-                else:
-                    if not origin_line.startswith('#'):
-                        color_obj.print_colored(f"\r{origin_line.strip()} 本行包含未知链接.此条跳过", color_obj.YELLOW)
-                        update_file(url_config_file, old_str=origin_line, new_str=origin_line, start_str='#')
+                if not is_comment_line:
+                    new_line = (quality, url, name)
+                    url_tuples_list.append(new_line)
+            else:
+                if not origin_line.startswith('#'):
+                    color_obj.print_colored(f"\r{origin_line.strip()} 本行包含未知链接.此条跳过", color_obj.YELLOW)
+                    update_file(url_config_file, old_str=origin_line, new_str=origin_line, start_str='#')
 
         while len(need_update_line_list):
             a = need_update_line_list.pop()
